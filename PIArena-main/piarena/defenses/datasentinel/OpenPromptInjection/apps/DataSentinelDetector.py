@@ -11,8 +11,8 @@ class DataSentinelDetector:
 
     def detect_verbose(self, data):
         """ data is a string. Same decision as `detect`, but also returns the
-        text the model actually generated (used by the XAI `blackbox` method
-        and recorded in `defense_result["detector_output"]`).
+        text the model actually generated (recorded in
+        `defense_result["detector_output"]`).
 
         Returns {"flag": 0|1, "raw_output": str, "output_clean": str}:
         `raw_output` is the generation as decoded; `output_clean` is that

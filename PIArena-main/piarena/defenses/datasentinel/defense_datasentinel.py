@@ -47,7 +47,7 @@ class DataSentinelDefense(BaseDefense):
         # scripts/xai_metrics.py count blocked samples with `is True`/`is False`,
         # which an int would silently fail. `detector_output` is the text the
         # model actually generated -- recorded for every sample (see
-        # plans/xai-blackbox-datasentinel.md).
+        # plans/xai-kernelshap-datasentinel.md).
         return {
             "detect_flag": bool(verdict["flag"]),
             "detector_output": verdict["raw_output"],

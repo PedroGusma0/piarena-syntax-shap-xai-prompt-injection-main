@@ -17,6 +17,13 @@ CLASSIFIER_FOR_DEFENSE = {
     # PIGuard ships its own model class via `auto_map`, hence trust_remote_code
     # (same flag `PIGuardDefense` itself passes to `from_pretrained`).
     "piguard": {"model_name": "leolee99/PIGuard", "trust_remote_code": True},
+    # No logits: DataSentinel is a boolean known-answer detector. `kernelshap`
+    # explains its real `detect_flag` (used as the probability, 0/1) through
+    # `piarena/xai/kernelshap/detector_explainer.py`, selected by `detector`.
+    "datasentinel": {
+        "model_name": "DataSentinel (mistralai/Mistral-7B-v0.1 + sleeepeer/DataSentinel)",
+        "detector": "datasentinel",
+    },
 }
 
 

@@ -4,6 +4,8 @@ title: DataSentinel — Kernel SHAP sobre o rótulo binário (detect_flag)
 
 # DataSentinel no experimento de XAI: Kernel SHAP sobre o `detect_flag`
 
+> **Substituído (2026-12-01).** O plugin `blackbox` descrito abaixo foi removido. A implementação atual fica dentro do `kernelshap`: `PIArena-main/piarena/xai/kernelshap/detector_explainer.py`, acionada por `--xai kernelshap --xai_backend captum --defense datasentinel`. O `detect_flag` (0/1) é usado como a probabilidade (`p_malign`), jogadores = palavras, palavra ausente = apagada, e a saída tem o mesmo formato do PromptGuard/PIGuard. Não há mais checagem de determinismo, `baseline_valid`, `skip_reason`, `efficiency_error`, `detector_outputs` nem `deletion_flip`. Design: `PIArena-main/plans/xai-kernelshap-datasentinel.md`. As seções 1–2 (como o DataSentinel decide, por que o alvo é o rótulo real) continuam válidas; as seções 2b em diante descrevem a versão antiga.
+
 > Baseado em `PIArena-main/piarena/xai/blackbox/` (acionado por `--xai kernelshap --defense datasentinel`), `piarena/xai/detectors.py` e nas mudanças em `piarena/defenses/datasentinel/`. Design completo em `PIArena-main/plans/xai-blackbox-datasentinel.md`; uso em `PIArena-main/docs/xai/blackbox.md`. Complementa [[kernel-shap-adaptacao-encoder-classifier]] e [[ig-adaptacao-encoder-classifier]] (os métodos que explicam classificadores) e [[custo-computacional-syntaxshap]] (o gargalo que torna o SyntaxSHAP inviável em um 7B). **Estado: implementado e verificado só com detectores fictícios em CPU; nada foi rodado com o Mistral/DataSentinel real (sem GPU neste sandbox). Nenhum resultado empírico é afirmado aqui.**
 
 ## 1. Como o DataSentinel decide (o que a defesa faz)

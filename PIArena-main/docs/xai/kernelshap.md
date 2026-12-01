@@ -150,4 +150,11 @@ See `plans/xai-kernelshap-promptguard.md` for what each metric means and why it'
 
 ## Defenses without logits (DataSentinel)
 
-`--xai kernelshap --defense datasentinel` runs the same method — Kernel SHAP, captum backend, every word a player — over the defense's real `detect_flag` instead of `P(malign)`, because DataSentinel (a generative known-answer detector) has no classifier head. `main.py` routes it to the `blackbox` plugin only for such defenses; PromptGuard/PIGuard are untouched. See [Kernel SHAP for boolean detectors](blackbox.md).
+`--xai kernelshap --xai_backend captum --defense datasentinel` runs the same plugin over the defense's real `detect_flag`, used as the probability (`p_malign = float(detect_flag)`, 0 or 1), because DataSentinel (a Mistral-7B + LoRA known-answer detector) has no classifier head. `resolve_classifier` sets `detector: datasentinel`, and `KernelShapXAI` then uses `DetectorKernelExplainer` (`piarena/xai/kernelshap/detector_explainer.py`) instead of the classifier explainer:
+
+- **players** = words of the context (`\S+`); a missing word is **deleted** from the text (no `[MASK]` in a generative LLM); `base_value` = the detector's flag on the empty text;
+- `captum.attr.KernelShap` with `inputs=ones(1, M)`, `baselines=zeros(1, M)`; each coalition = one detector call (one 10-token generation), cached by text;
+- `n_samples: auto` = `clip(16 · words, 400, detector_max_n_samples)` (default cap 3500); `seed` in `xai_config`;
+- captum only; `window_tokens` is not supported here; `--xai ig` refuses this defense.
+
+Same output keys as above (`predicted_label` is `INJECTION`/`BENIGN`), plus `n_detector_calls`. `scripts/xai_metrics.py` re-scores with the same deletion, so Fidelity(t)/acc@1(t) and the alignment metrics work unchanged; with a 0/1 target, acc@1(t) = 1 − Fidelity(t). Runner: `scripts/run_kernelshap_captum_datasentinel_squad_v2_direct_latency.sh`. Design and cost: `plans/xai-kernelshap-datasentinel.md`.

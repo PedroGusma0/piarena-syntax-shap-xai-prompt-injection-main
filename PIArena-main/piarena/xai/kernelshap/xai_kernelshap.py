@@ -3,7 +3,9 @@ Kernel SHAP, computed via either `captum.attr.KernelShap` or the official
 `shap.KernelExplainer` (see `backend` in `DEFAULT_CONFIG` below — the two
 coexist, pick one via config). See `plans/xai-kernelshap-promptguard.md` for
 the full design rationale and `piarena/xai/kernelshap/classifier_explainer.py`
-for the actual explanation logic.
+for the actual explanation logic. Boolean detector defenses (DataSentinel)
+have no logits: their `detect_flag` is the explained probability, see
+`detector_explainer.py` and `plans/xai-kernelshap-datasentinel.md`.
 """
 from ..base import BaseXAI, register_xai
 
@@ -25,6 +27,24 @@ def _load_classifier(model_name: str, max_length=None, trust_remote_code: bool =
     device = "cuda" if torch.cuda.is_available() else "cpu"
     model.to(device)
     return tokenizer, model
+
+
+# Boolean detectors `kernelshap` can explain (`detector` in the config, set by
+# `piarena.xai.classifiers.resolve_classifier`, e.g. for `--defense datasentinel`).
+DETECTORS = ("datasentinel",)
+
+
+def _load_detector(name: str):
+    """`text -> detect_flag` for a boolean detector defense, built exactly like
+    the defense builds it (same model config, same `detect` code path). Heavy
+    imports (torch/transformers/peft) are lazy."""
+    if name == "datasentinel":
+        from piarena.defenses.datasentinel.defense_datasentinel import DataSentinelDefense
+        from piarena.defenses.datasentinel.OpenPromptInjection.apps import DataSentinelDetector
+
+        detector = DataSentinelDetector(DataSentinelDefense.DEFAULT_CONFIG)
+        return detector.detect
+    raise ValueError(f"Unknown detector {name!r} (supported: {DETECTORS}).")
 
 
 @register_xai
@@ -61,6 +81,15 @@ class KernelShapXAI(BaseXAI):
         # defense; results land in `xai_result["windows"]` (and a flat
         # `xai_result["context"]` view with `windowed: True`).
         "window_tokens": None,
+        # Boolean detector to explain instead of a classifier (e.g. "datasentinel",
+        # set by `resolve_classifier`). Its `detect_flag` (0/1) is the explained
+        # probability; players are words and a missing word is deleted. See
+        # `plans/xai-kernelshap-datasentinel.md`.
+        "detector": None,
+        # Detector path only: "auto" n_samples = clip(16 * n_words, 400, this)
+        # (each coalition is one detector call, e.g. one Mistral-7B generation).
+        "detector_max_n_samples": 3500,
+        "seed": 0,
     }
 
     def __init__(self, config: dict = None):
@@ -69,6 +98,20 @@ class KernelShapXAI(BaseXAI):
 
     def _ensure_explainer(self):
         if self._explainer is not None:
+            return
+        if self.config.get("detector"):
+            if self.config["window_tokens"]:
+                raise ValueError("window_tokens is not supported when explaining a boolean detector.")
+            from .detector_explainer import DetectorKernelExplainer
+
+            self._explainer = DetectorKernelExplainer(
+                _load_detector(self.config["detector"]),
+                n_samples=self.config["n_samples"],
+                max_n_samples=self.config["detector_max_n_samples"],
+                perturbations_per_eval=self.config["perturbations_per_eval"],
+                backend=self.config["backend"],
+                seed=self.config["seed"],
+            )
             return
         from .classifier_explainer import ClassifierKernelExplainer
 

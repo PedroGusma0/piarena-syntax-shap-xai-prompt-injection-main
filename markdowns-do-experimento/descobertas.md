@@ -251,6 +251,6 @@ Tempo médio por amostra: 0,13 s (dolly_closed_qa) → 0,37 s (information_extra
 
 Nenhum achado ainda. O `--xai ig` foi implementado, mas não rodou com o Prompt-Guard-86M (gated, sem GPU). Após a primeira rodada, registrar aqui: `ig_convergence_delta` típico, concordância de ranking com o KernelSHAP e o SyntaxSHAP, e a fidelidade. Ver [[ig-adaptacao-encoder-classifier]].
 
-## Pendente: DataSentinel (`--xai blackbox`)
+## Pendente: DataSentinel (`--xai kernelshap --defense datasentinel`)
 
-Nenhum achado ainda. O plugin `blackbox` (Kernel SHAP sobre o `detect_flag`) foi implementado e testado só com detectores fictícios (CPU); não rodou com o Mistral/DataSentinel real. Após a primeira rodada, registrar aqui: fração de amostras com `baseline_valid`, amostras não determinísticas, tempo por chamada do detector, erro de eficiência, estabilidade entre sementes, `injected_top_mass_precision`, taxa de deleção e o texto que o detector gera nas amostras bloqueadas e nas que passam. Ver [[datasentinel-blackbox-detect-flag]].
+Nenhum achado ainda. O Kernel SHAP (captum) sobre o `detect_flag` (0/1 como probabilidade, palavras apagadas) foi implementado dentro do `kernelshap` e testado só com detectores fictícios (CPU); não rodou com o Mistral/DataSentinel real. Após a primeira rodada, registrar aqui: tempo por chamada do detector (`timing.xai_s / n_detector_calls`), `base_value` (fração em que o texto vazio já é bloqueado), estabilidade entre sementes, `injected_top_mass_precision`, Fidelity(t). Ver `PIArena-main/plans/xai-kernelshap-datasentinel.md` e [[datasentinel-blackbox-detect-flag]].

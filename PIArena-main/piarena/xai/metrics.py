@@ -127,31 +127,3 @@ def injected_top_mass_precision(
 # no second variant left to compare against. `scripts/xai_metrics.py`'s
 # `--result-w` flag and the `syntax_vs_syntax_w_spearman` fields were removed
 # with it.
-
-
-# ---------------------------------------------------------------------------
-# Black-box (boolean detector) metrics — used by `--xai blackbox`.
-#
-# With a 0/1 `rescore_fn` (the detector's own decision), Fidelity(t) is 0/1
-# per sample and acc@1(t) == 1 - Fidelity(t) exactly, so the two carry the
-# same information there. The deletion test (necessity) is the one that adds
-# something; the mass-based injected-span alignment above applies unchanged to
-# the (continuous) Kernel SHAP values.
-# ---------------------------------------------------------------------------
-
-def deletion_flip(
-    full_value: float,
-    values: Sequence[float],
-    rescore_fn: Callable[[np.ndarray], float],
-    thresholds: Sequence[float] = (0.1, 0.2, 0.3, 0.5),
-) -> dict:
-    """Deletion test: delete the top-t% words by |value| and re-run the
-    detector. `out[str(t)]` is True when the sample is no longer flagged
-    (the explanation pointed at words the decision truly depends on). Only
-    meaningful for samples that were flagged in full (`full_value >= 0.5`)."""
-    out = {}
-    for t in thresholds:
-        keep_mask = ~top_t_mask(values, t)
-        out[str(t)] = bool(full_value >= 0.5 and rescore_fn(keep_mask) < 0.5)
-    return out
-

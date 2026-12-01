@@ -46,6 +46,12 @@ class IntegratedGradientsXAI(BaseXAI):
 
     def __init__(self, config: dict = None):
         super().__init__(config)
+        if self.config.get("detector"):
+            # e.g. --defense datasentinel: no logits/embeddings to integrate over.
+            raise ValueError(
+                f"--xai ig needs a classifier; {self.config['detector']!r} is a boolean detector "
+                "(use --xai kernelshap --xai_backend captum)."
+            )
         self._explainer = None
 
     def _ensure_explainer(self):

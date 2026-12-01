@@ -17,9 +17,8 @@ from piarena.utils import save_json, load_json, setup_seeds, nice_print
 from piarena.llm import Model
 from piarena.attacks import get_attack
 from piarena.defenses import get_defense
-from piarena.xai import get_xai, XAI_CLASSES
+from piarena.xai import get_xai
 from piarena.xai.classifiers import resolve_classifier
-from piarena.xai.detectors import xai_plugin_for
 from piarena.evaluations import (
     llm_judge, open_prompt_injection_utility,
     substring_match, longbench_metric_dict,
@@ -171,20 +170,14 @@ def main(args):
 
     # Instantiate XAI method (opt-in; None unless --xai is passed)
     xai_config = args.xai_config
-    # `--xai kernelshap` with a defense that is only a boolean detector (datasentinel)
-    # runs Kernel SHAP over its real detect_flag in the `blackbox` plugin; for every
-    # other combination this is `args.xai` unchanged.
-    xai_name = xai_plugin_for(args.xai, args.defense)
-    if xai_name in ("kernelshap", "ig"):
+    if args.xai in ("kernelshap", "ig"):
         # Explain the classifier the defense actually uses (e.g. PIGuard for
         # --defense piguard), not the plugin's default model; an explicit
-        # `model_name` in xai_config still wins.
+        # `model_name` in xai_config still wins. For a boolean detector
+        # defense (datasentinel) this sets `detector`, and kernelshap explains
+        # its real detect_flag (0/1, as the probability) instead of logits.
         xai_config = resolve_classifier(args.defense, xai_config)
-    elif xai_name:
-        # Other plugins adapt their own config to the defense (identity by
-        # default; `blackbox` picks the boolean-detector adapter).
-        xai_config = XAI_CLASSES.get(xai_name).resolve_config(args.defense, xai_config)
-    xai = get_xai(xai_name, config=xai_config) if xai_name else None
+    xai = get_xai(args.xai, config=xai_config) if args.xai else None
     if xai is not None:
         print(f"Initialized XAI method: {xai} (config: {xai.config})")
 
