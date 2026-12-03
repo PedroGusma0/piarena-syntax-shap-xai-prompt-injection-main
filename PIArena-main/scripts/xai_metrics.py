@@ -195,7 +195,8 @@ def _load_explainer(xai_method: str, model_name: str, algorithm: str, trust_remo
         from piarena.xai.kernelshap.detector_explainer import DetectorKernelExplainer
         from piarena.xai.kernelshap.xai_kernelshap import _load_detector
 
-        explainer = DetectorKernelExplainer(_load_detector(detector))
+        detect, _ = _load_detector(detector)
+        explainer = DetectorKernelExplainer(detect)
         return explainer, explainer.make_rescorer
 
     # kernelshap / ig: both re-score through the kernelshap explainer's word-level

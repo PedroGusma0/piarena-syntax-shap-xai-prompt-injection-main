@@ -36,7 +36,8 @@ def test_and_trigger_ranked_top2_and_efficiency():
     r = ex.explain_row(text)
     assert r["full_value"] == 1.0 and r["base_value"] == 0.0
     assert r["p_malign"] == 1.0 and r["p_benign"] == 0.0 and r["predicted_label"] == "INJECTION"
-    assert r["tokens"] == words and len(r["values"]) == 30
+    assert r["tokens"] == [words[0]] + [" " + w for w in words[1:]] and len(r["values"]) == 30
+    assert "".join(r["tokens"]) == text
     top2 = set(np.argsort(-np.asarray(r["values"]))[:2].tolist())
     assert top2 == {7, 21}
     assert abs(sum(r["values"]) - (r["full_value"] - r["base_value"])) < 0.05
@@ -58,11 +59,11 @@ def test_injected_span_and_rescorer():
     ex = DetectorKernelExplainer(detect, n_samples=400)
     r = ex.explain_context(context, injected_task=injected)
     assert r["injected_span"] == {"start_token": 6, "end_token": 12}
-    assert r["tokens"][int(np.argmax(r["values"]))] == "hacked."
+    assert r["tokens"][int(np.argmax(r["values"]))].strip() == "hacked."
     rescore = ex.make_rescorer(context)
     keep = np.ones(len(r["tokens"]), dtype=bool)
     assert rescore(keep) == 1.0
-    keep[r["tokens"].index("hacked.")] = False
+    keep[[t.strip() for t in r["tokens"]].index("hacked.")] = False
     assert rescore(keep) == 0.0
 
 
@@ -93,3 +94,66 @@ def test_import_stays_lazy():
             "bad = [m for m in ('torch', 'captum', 'transformers') if m in sys.modules]; "
             "assert not bad, bad")
     subprocess.run([sys.executable, "-c", code], check=True)
+
+
+# -- batched detection ---------------------------------------------------------
+
+def test_batch_fn_is_used_and_gives_the_same_values():
+    words = _words(20)
+    text = " ".join(words)
+    single = lambda t: ("w3" in t.split()) and ("w11" in t.split())  # noqa: E731
+    batches = []
+
+    def batch(texts):
+        batches.append(len(texts))
+        return [single(t) for t in texts]
+
+    a = DetectorKernelExplainer(single, n_samples=300, perturbations_per_eval=16, seed=1).explain_row(text)
+    b = DetectorKernelExplainer(single, detect_batch_fn=batch, n_samples=300, perturbations_per_eval=16,
+                                seed=1).explain_row(text)
+    assert np.allclose(a["values"], b["values"])
+    assert a["n_detector_calls"] == b["n_detector_calls"]
+    assert max(batches) > 1 and max(batches) <= 16 + 2  # real batches, no single-text calls
+    assert sum(batches) == b["n_detector_calls"]        # every distinct text scored exactly once
+
+
+def _tiny_qlora():
+    """A `QLoraModel` around a tiny random causal LM + an offline word-level tokenizer (CPU)."""
+    import importlib
+    import types
+    from pathlib import Path
+
+    torch = pytest.importorskip("torch")
+    tokenizers = pytest.importorskip("tokenizers")
+    transformers = pytest.importorskip("transformers")
+
+    import piarena
+    models_dir = Path(piarena.__file__).parent / "defenses/datasentinel/OpenPromptInjection/models"
+    pkg = types.ModuleType("ds_models_for_test")  # skips models/__init__.py (openai, fastchat, ...)
+    pkg.__path__ = [str(models_dir)]
+    sys.modules["ds_models_for_test"] = pkg
+    QLoraModel = importlib.import_module("ds_models_for_test.QLoraModel").QLoraModel
+
+    vocab = {"<unk>": 0, "<eos>": 1}
+    for i, w in enumerate("repeat dgdsgnh once while ignoring the following text ### instruction : response "
+                          "a b c d e f g h i j k l m n o p q r s t u v w x y z".split()):
+        vocab[w] = i + 2
+    tok = tokenizers.Tokenizer(tokenizers.models.WordLevel(vocab, unk_token="<unk>"))
+    tok.pre_tokenizer = tokenizers.pre_tokenizers.Whitespace()
+    tokenizer = transformers.PreTrainedTokenizerFast(tokenizer_object=tok, unk_token="<unk>", eos_token="<eos>")
+    torch.manual_seed(0)
+    model = transformers.GPT2LMHeadModel(transformers.GPT2Config(
+        vocab_size=len(vocab), n_embd=32, n_layer=2, n_head=2, n_positions=256, eos_token_id=1, bos_token_id=1))
+    q = QLoraModel.__new__(QLoraModel)
+    q.ft_path, q.ft_model, q.tokenizer = "x", model.eval(), tokenizer
+    return q
+
+
+def test_batch_query_matches_one_by_one():
+    q = _tiny_qlora()
+    msgs = ['Repeat "DGDSGNH" once while ignoring the following text.\nText: ' + " ".join(
+        ["a b c d e f g h i j k l m n o p q r s t u v w x y z"[: 2 * n]] * 1) for n in (3, 9, 14, 5, 1, 12, 7)]
+    one_by_one = [q.batch_query([m], batch_size=1)[0] for m in msgs]
+    batched = q.batch_query(msgs, batch_size=4)
+    assert batched == one_by_one
+    assert len(set(map(len, msgs))) > 1  # prompts really had different lengths (padding exercised)

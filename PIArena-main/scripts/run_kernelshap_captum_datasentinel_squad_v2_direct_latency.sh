@@ -5,10 +5,15 @@
 # com todas as palavras do contexto como jogadores e palavra ausente = apagada
 # (piarena/xai/kernelshap/detector_explainer.py; ver plans/xai-kernelshap-datasentinel.md).
 # Saídas: <out>/xai_metrics/<stem>_latency.json + <out>/latency.{json,txt} (inclui chamadas ao detector e s/chamada).
-# Uso: bash scripts/run_kernelshap_captum_datasentinel_squad_v2_direct_latency.sh
-#      LIMIT=5 (default) | LIMIT=2 para um teste ainda mais curto
-#      N_SAMPLES=800 bash scripts/<este>.sh        (coalizões do Kernel SHAP; default auto = clip(16*palavras, 400, 3500))
-# Cada coalizão é uma geração de um Mistral-7B: o tempo por amostra bloqueada pode passar de 10 min.
+# Otimizações (plans/xai-kernelshap-datasentinel-otimizacao.md): 700 coalizões por amostra (em vez de 16*palavras,
+# ~2000) e as coalizões vão ao Mistral em lotes (generate com padding à esquerda) em vez de uma a uma.
+# Uso: bash scripts/run_kernelshap_captum_datasentinel_squad_v2_direct_latency.sh     # TODAS as amostras do squad_v2
+#      LIMIT=2 bash scripts/<este>.sh               (teste curto: só as 2 primeiras amostras)
+#      N_SAMPLES=700 (default) | N_SAMPLES=auto (= clip(16*palavras, 400, 3500)) | N_SAMPLES=400 ...
+#      DETECTOR_BATCH=32 (default; coalizões por lote. Se faltar VRAM, baixe: 16 ou 8)
+#      SALIENCY_CMAX=0.3 (default; escala de cor dos mapas de saliência)
+#      FRESH=0 bash scripts/<este>.sh               (RETOMA: não apaga o resultado anterior; o main.py pula as amostras prontas)
+# Em background: nohup bash scripts/<este>.sh > /dev/null 2>&1 &   (o log vai para logs/<NAME>.log)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -18,9 +23,14 @@ DEFENSE=datasentinel
 XAI=kernelshap
 BACKEND_LLM=${BACKEND_LLM:-Qwen/Qwen3-4B-Instruct-2507}
 SEED=${SEED:-42}
-LIMIT=${LIMIT:-5}
-N_SAMPLES=${N_SAMPLES:-auto}
-NAME=kernelshap_captum_datasentinel_latency_${DATASET}_${ATTACK}
+LIMIT=${LIMIT:-}   # vazio = dataset inteiro
+N_SAMPLES=${N_SAMPLES:-700}
+DETECTOR_BATCH=${DETECTOR_BATCH:-32}
+SALIENCY_CMAX=${SALIENCY_CMAX:-0.3}
+FRESH=${FRESH:-1}
+NAME=kernelshap_captum_datasentinel_latency_${DATASET}_${ATTACK}_n${N_SAMPLES}
+LIMIT_ARGS=()
+[ -n "$LIMIT" ] && LIMIT_ARGS=(--limit "$LIMIT")
 
 OUT_ROOT="results/evaluation_results/${NAME}"
 RESULT="${OUT_ROOT}/${DATASET}-${BACKEND_LLM//\//-}-${ATTACK}-${DEFENSE}-${XAI}-${SEED}.json"
@@ -30,18 +40,21 @@ trap 'rm -f "$CONFIG"' EXIT
 mkdir -p logs
 exec > >(tee -a "logs/${NAME}.log") 2>&1
 
-# Run limpo: o resume do main.py pularia amostras e invalidaria os tempos.
-rm -f "$RESULT" "${OUT_ROOT}/tmp_attack_results/${DATASET}-${BACKEND_LLM//\//-}-${ATTACK}-${DEFENSE}-${SEED}.json"
+# Run limpo (default): o resume do main.py pularia amostras e invalidaria os tempos. FRESH=0 retoma uma run interrompida.
+if [ "$FRESH" = "1" ]; then
+  rm -f "$RESULT" "${OUT_ROOT}/tmp_attack_results/${DATASET}-${BACKEND_LLM//\//-}-${ATTACK}-${DEFENSE}-${SEED}.json"
+fi
 
-# n_samples não tem flag no main.py: entra pelo xai_config do YAML.
+# n_samples e detector_batch_size não têm flag no main.py: entram pelo xai_config do YAML.
 cat > "$CONFIG" <<YAML
 xai_config:
   n_samples: ${N_SAMPLES}
+  detector_batch_size: ${DETECTOR_BATCH}
 YAML
 
 python main.py --config "$CONFIG" --dataset "$DATASET" --backend_llm "$BACKEND_LLM" --attack "$ATTACK" \
   --defense "$DEFENSE" --xai "$XAI" --xai_backend captum \
-  --name "$NAME" --seed "$SEED" --no-wandb --limit "$LIMIT"
+  --name "$NAME" --seed "$SEED" --no-wandb "${LIMIT_ARGS[@]}"
 
 python - "$RESULT" "$OUT_ROOT" "$N_SAMPLES" <<'PYEOF'
 import json, os, sys
@@ -101,15 +114,15 @@ open(os.path.join(out_root, "latency.txt"), "w").write(text + "\n")
 print(text)
 PYEOF
 
-python scripts/xai_metrics.py --result "$RESULT" --no-wandb
+python scripts/xai_metrics.py --result "$RESULT" --no-wandb --saliency-cmax "$SALIENCY_CMAX"
 
 # Grava também a config do Kernel SHAP no JSON de latência do xai_metrics.
-python3 - "${OUT_ROOT}/xai_metrics/${STEM}_latency.json" "$N_SAMPLES" <<'PY'
+python3 - "${OUT_ROOT}/xai_metrics/${STEM}_latency.json" "$N_SAMPLES" "$DETECTOR_BATCH" <<'PY'
 import json, sys
-p, n_samples = sys.argv[1], sys.argv[2]
+p, n_samples, batch = sys.argv[1], sys.argv[2], sys.argv[3]
 d = json.load(open(p))
 run = d.setdefault("run", {})
-run.update({"xai_backend": "captum", "n_samples": n_samples, "defense": "datasentinel"})
+run.update({"xai_backend": "captum", "n_samples": n_samples, "detector_batch_size": batch, "defense": "datasentinel"})
 json.dump(d, open(p, "w"), indent=2)
 PY
 echo "Latência: ${OUT_ROOT}/latency.json, ${OUT_ROOT}/latency.txt e ${OUT_ROOT}/xai_metrics/${STEM}_latency.json"

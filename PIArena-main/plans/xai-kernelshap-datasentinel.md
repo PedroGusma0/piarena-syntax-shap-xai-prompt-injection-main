@@ -30,6 +30,8 @@ DataSentinel (`piarena/defenses/datasentinel/`) is a known-answer detector: Mist
 
 `n_samples: auto` = `clip(16·M, 400, detector_max_n_samples=3500)`.
 
+> Optimizations (batched detection, 700 coalitions) are in [`xai-kernelshap-datasentinel-otimizacao.md`](xai-kernelshap-datasentinel-otimizacao.md); the cost table below is the pre-optimization estimate.
+
 ## Cost (real `squad_v2` contexts + injected task, 200 samples)
 
 | | min | p25 | median | p75 | p90 | max |

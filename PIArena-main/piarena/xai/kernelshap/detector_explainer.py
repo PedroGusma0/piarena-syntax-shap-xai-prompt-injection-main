@@ -37,6 +37,7 @@ class DetectorKernelExplainer:
     def __init__(
         self,
         detect_fn: Callable[[str], object],
+        detect_batch_fn: Optional[Callable[[list], list]] = None,
         n_samples="auto",
         max_n_samples: int = 3500,
         perturbations_per_eval: int = 8,
@@ -44,13 +45,18 @@ class DetectorKernelExplainer:
         seed: int = 0,
     ):
         """`detect_fn(text)` returns the defense's decision (bool or 0/1;
-        truthy = injection detected). `n_samples="auto"` resolves per call to
-        `clip(16 * M, 400, max_n_samples)`, M = number of words."""
+        truthy = injection detected). `detect_batch_fn(texts)` (optional) returns
+        the decisions of a list of texts in one go (batched generation); without
+        it every text goes through `detect_fn`. Set `perturbations_per_eval` to
+        the batch size you want, since captum hands the forward function that
+        many coalitions at a time. `n_samples="auto"` resolves per call to
+        `clip(16 * M, 400, max_n_samples)`, M = number of words; an int fixes it."""
         if backend not in _BACKENDS:
             raise ValueError(
                 f"DetectorKernelExplainer supports only backend {_BACKENDS} (captum), got {backend!r}."
             )
         self.detect_fn = detect_fn
+        self.detect_batch_fn = detect_batch_fn
         self.n_samples_config = n_samples
         self.max_n_samples = max_n_samples
         self.perturbations_per_eval = perturbations_per_eval
@@ -65,6 +71,16 @@ class DetectorKernelExplainer:
         """`(words, spans)`: every `\\S+` run and its `(start, end)` offsets."""
         matches = list(_WORD_RE.finditer(text))
         return [m.group() for m in matches], [(m.start(), m.end()) for m in matches]
+
+    @staticmethod
+    def _display_tokens(text: str, spans) -> list:
+        """One string per word: its leading whitespace + the word (the first
+        word keeps none), so `"".join(tokens)` reproduces the text."""
+        out, prev_end = [], 0
+        for a, b in spans:
+            out.append(text[prev_end:b] if out else text[a:b])
+            prev_end = b
+        return out
 
     @staticmethod
     def _build(text: str, spans, keep_mask) -> str:
@@ -89,11 +105,20 @@ class DetectorKernelExplainer:
 
     # -- scoring ---------------------------------------------------------------
 
+    def _score_many(self, texts) -> list:
+        """The detector's decision on each text as 0.0/1.0. Texts already seen
+        in this sample are served from the cache; the distinct new ones go to
+        the detector together (one batched call when `detect_batch_fn` is set)."""
+        missing = [t for t in dict.fromkeys(texts) if t not in self._cache]
+        if missing:
+            flags = self.detect_batch_fn(missing) if self.detect_batch_fn else [self.detect_fn(t) for t in missing]
+            for t, f in zip(missing, flags):
+                self._cache[t] = 1.0 if f else 0.0
+        return [self._cache[t] for t in texts]
+
     def _score(self, text: str) -> float:
         """The detector's decision on `text` as 0.0/1.0, cached by text."""
-        if text not in self._cache:
-            self._cache[text] = 1.0 if self.detect_fn(text) else 0.0
-        return self._cache[text]
+        return self._score_many([text])[0]
 
     def make_rescorer(self, text: str):
         """`rescore(keep_mask_words) -> float` for `text`, with exactly the
@@ -111,7 +136,7 @@ class DetectorKernelExplainer:
 
         def forward(rows):  # (B, M) float tensor of 0.0/1.0
             keep = rows.detach().cpu().numpy() > 0.5
-            scores = [self._score(self._build(text, spans, row)) for row in keep]
+            scores = self._score_many([self._build(text, spans, row) for row in keep])
             return torch.tensor(scores, dtype=torch.float32)
 
         M = len(spans)
@@ -133,18 +158,21 @@ class DetectorKernelExplainer:
         words, spans = self._segment(text)
         M = len(words)
 
-        full_value = self._score(text)
         if M == 0:
+            full_value = self._score(text)
             base_value, values, n_samples = full_value, [], None
         else:
-            base_value = self._score("")
+            full_value, base_value = self._score_many([text, ""])
             n_samples = self._resolve_n_samples(M)
             if progress:
                 print(f"[kernelshap:detector] explaining {M} word(s), n_samples={n_samples}")
             values = self._compute_values(text, spans, n_samples, progress)
 
         return {
-            "tokens": words,
+            # Display strings, like the classifier explainer's: each word keeps the
+            # whitespace that precedes it, because shap.plots.text() just
+            # concatenates tokens (bare words would render glued together).
+            "tokens": self._display_tokens(text, spans),
             "values": values,
             "base_value": base_value,
             "full_value": full_value,

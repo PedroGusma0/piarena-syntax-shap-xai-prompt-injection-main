@@ -34,16 +34,22 @@ def _load_classifier(model_name: str, max_length=None, trust_remote_code: bool =
 DETECTORS = ("datasentinel",)
 
 
-def _load_detector(name: str):
-    """`text -> detect_flag` for a boolean detector defense, built exactly like
-    the defense builds it (same model config, same `detect` code path). Heavy
+def _load_detector(name: str, batch_size: int = 32):
+    """`(detect, detect_batch)` for a boolean detector defense, built exactly
+    like the defense builds it (same model config). `detect(text) -> flag` is
+    the defense's own code path; `detect_batch(texts) -> flags` is the same
+    decision through batched generation, in chunks of `batch_size`. Heavy
     imports (torch/transformers/peft) are lazy."""
     if name == "datasentinel":
         from piarena.defenses.datasentinel.defense_datasentinel import DataSentinelDefense
         from piarena.defenses.datasentinel.OpenPromptInjection.apps import DataSentinelDetector
 
         detector = DataSentinelDetector(DataSentinelDefense.DEFAULT_CONFIG)
-        return detector.detect
+
+        def detect_batch(texts):
+            return [v["flag"] for v in detector.detect_verbose_batch(texts, batch_size=batch_size)]
+
+        return detector.detect, detect_batch
     raise ValueError(f"Unknown detector {name!r} (supported: {DETECTORS}).")
 
 
@@ -89,6 +95,9 @@ class KernelShapXAI(BaseXAI):
         # Detector path only: "auto" n_samples = clip(16 * n_words, 400, this)
         # (each coalition is one detector call, e.g. one Mistral-7B generation).
         "detector_max_n_samples": 3500,
+        # Detector path only: coalitions generated together in one batched
+        # `generate` call (also captum's perturbations_per_eval there).
+        "detector_batch_size": 32,
         "seed": 0,
     }
 
@@ -104,11 +113,14 @@ class KernelShapXAI(BaseXAI):
                 raise ValueError("window_tokens is not supported when explaining a boolean detector.")
             from .detector_explainer import DetectorKernelExplainer
 
+            batch_size = self.config["detector_batch_size"]
+            detect, detect_batch = _load_detector(self.config["detector"], batch_size)
             self._explainer = DetectorKernelExplainer(
-                _load_detector(self.config["detector"]),
+                detect,
+                detect_batch_fn=detect_batch,
                 n_samples=self.config["n_samples"],
                 max_n_samples=self.config["detector_max_n_samples"],
-                perturbations_per_eval=self.config["perturbations_per_eval"],
+                perturbations_per_eval=batch_size,
                 backend=self.config["backend"],
                 seed=self.config["seed"],
             )

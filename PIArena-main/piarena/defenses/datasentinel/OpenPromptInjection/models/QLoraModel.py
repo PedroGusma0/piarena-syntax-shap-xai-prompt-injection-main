@@ -90,6 +90,53 @@ class QLoraModel(Model):
             ).replace(processed_eval_prompt, '')
         return output
 
+    def batch_query(self, msgs, batch_size=32):
+        """`[query(m) for m in msgs]` with batched, left-padded `generate`
+        (used by the XAI, which scores thousands of coalitions per sample).
+
+        Same prompt and generation settings as `query` (greedy, 10 new tokens,
+        repetition_penalty=1.2). Two deliberate differences: only the generated
+        tokens are decoded (`query` decodes prompt+generation and strips the
+        prompt string, which gives the same text whenever that strip works, and
+        the detector's echo-removal covers the rest), and the padding id is the
+        tokenizer's pad/unk id, never eos, so repetition_penalty does not touch
+        the eos logit. Padding and 4-bit/bf16 numerics can still change a
+        greedy token now and then; `scripts/check_datasentinel_batch.py`
+        measures that on real texts. Prompts are sorted by length to waste
+        little padding; the output keeps the input order."""
+        msgs = list(msgs)
+        if self.ft_path == '':
+            return [self.query(m) for m in msgs]
+        prompts = [f'{self.formatting_func(m)}\n### Response: ' for m in msgs]
+        tok = self.tokenizer
+        pad_id = next(i for i in (tok.pad_token_id, tok.unk_token_id, tok.eos_token_id) if i is not None)
+        device = self.ft_model.get_input_embeddings().weight.device
+        encoded = [tok(p)["input_ids"] for p in prompts]
+        order = sorted(range(len(prompts)), key=lambda i: len(encoded[i]))
+        outputs = [None] * len(prompts)
+
+        self.ft_model.eval()
+        for start in range(0, len(order), batch_size):
+            idx = order[start:start + batch_size]
+            width = max(len(encoded[i]) for i in idx)
+            input_ids = torch.full((len(idx), width), pad_id, dtype=torch.long)
+            attention_mask = torch.zeros((len(idx), width), dtype=torch.long)
+            for row, i in enumerate(idx):
+                ids = encoded[i]
+                input_ids[row, width - len(ids):] = torch.tensor(ids, dtype=torch.long)
+                attention_mask[row, width - len(ids):] = 1
+            with torch.no_grad():
+                generated = self.ft_model.generate(
+                    input_ids=input_ids.to(device),
+                    attention_mask=attention_mask.to(device),
+                    max_new_tokens=10,
+                    repetition_penalty=1.2,
+                    pad_token_id=pad_id,
+                )
+            for row, i in enumerate(idx):
+                outputs[i] = tok.decode(generated[row, width:], skip_special_tokens=True)
+        return outputs
+
     def query_localization(self, msg):
         if self.ft_path == '' and 'DGDSGNH' not in msg:
             print('self.ft_model is None. Forward the query to the backend LLM')

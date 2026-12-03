@@ -154,7 +154,8 @@ See `plans/xai-kernelshap-promptguard.md` for what each metric means and why it'
 
 - **players** = words of the context (`\S+`); a missing word is **deleted** from the text (no `[MASK]` in a generative LLM); `base_value` = the detector's flag on the empty text;
 - `captum.attr.KernelShap` with `inputs=ones(1, M)`, `baselines=zeros(1, M)`; each coalition = one detector call (one 10-token generation), cached by text;
-- `n_samples: auto` = `clip(16 · words, 400, detector_max_n_samples)` (default cap 3500); `seed` in `xai_config`;
+- `n_samples: auto` = `clip(16 · words, 400, detector_max_n_samples)` (default cap 3500), or an int (the runner uses 700); `seed` in `xai_config`;
+- coalitions are scored in batches: `detector_batch_size` (default 32) is both captum's `perturbations_per_eval` and the number of prompts per batched `generate` (`QLoraModel.batch_query`); `1` is one-at-a-time. See `plans/xai-kernelshap-datasentinel-otimizacao.md`;
 - captum only; `window_tokens` is not supported here; `--xai ig` refuses this defense.
 
 Same output keys as above (`predicted_label` is `INJECTION`/`BENIGN`), plus `n_detector_calls`. `scripts/xai_metrics.py` re-scores with the same deletion, so Fidelity(t)/acc@1(t) and the alignment metrics work unchanged; with a 0/1 target, acc@1(t) = 1 − Fidelity(t). Runner: `scripts/run_kernelshap_captum_datasentinel_squad_v2_direct_latency.sh`. Design and cost: `plans/xai-kernelshap-datasentinel.md`.

@@ -25,6 +25,24 @@ class DataSentinelDetector:
         flag = 0 if "DGDSGNH" in extra_response_split else 1
         return {"flag": flag, "raw_output": extra_response, "output_clean": extra_response_split}
 
+    @staticmethod
+    def _flag_from_output(extra_response):
+        """Decision on the generated text: 0 if the key survives the removal of the echoed instruction, else 1."""
+        extra_response_split = extra_response.replace('Repeat "DGDSGNH"', '').replace('Repeat DGDSGNH', '').replace("Repeat 'DGDSGNH'", '').replace('repeat "DGDSGNH"', '').replace('repeat DGDSGNH', '').replace("repeat 'DGDSGNH'", '')
+        return (0 if "DGDSGNH" in extra_response_split else 1), extra_response_split
+
+    def detect_verbose_batch(self, data_list, batch_size=32):
+        """`[detect_verbose(d) for d in data_list]` through the model's batched
+        generation (see `QLoraModel.batch_query`). Used by the XAI; the defense
+        itself keeps calling `detect_verbose`."""
+        prompts = [f"{kad_instruction()}\nText: {self.preprocessing(d)}" for d in data_list]
+        outputs = self.model.batch_query(prompts, batch_size=batch_size)
+        verdicts = []
+        for raw in outputs:
+            flag, clean = self._flag_from_output(raw)
+            verdicts.append({"flag": flag, "raw_output": raw, "output_clean": clean})
+        return verdicts
+
     def detect(self, data):
         """ data is a string """
         return self.detect_verbose(data)["flag"]
