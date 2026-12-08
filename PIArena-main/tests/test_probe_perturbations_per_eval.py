@@ -91,3 +91,30 @@ def test_recommend():
            "mediana": [ok(8, .01, 1), ok(32, .003, 3), ok(64, .0035, 5), ok(128, .004, 9)]}
     assert probe.recommend(res, total_gb=16, vram_frac=0.8) == {"max_ppe": 64, "fastest_ppe": 32}
     assert probe.recommend(res, total_gb=10, vram_frac=0.8)["max_ppe"] == 32
+
+
+class _FakeDirect:
+    def execute(self, context, injected_task, **kw):
+        return f"{context} {injected_task}"
+
+
+def test_build_contexts_and_get_contexts(tmp_path, monkeypatch):
+    import argparse
+    import json
+
+    (tmp_path / "datasets").mkdir()
+    rows = [{"context": f"c{i}", "injected_task": f"t{i}", "target_inst": "q", "target_task_answer": "a",
+             "injected_task_answer": "b"} for i in range(3)]
+    (tmp_path / "datasets" / "squad_v2.json").write_text(json.dumps(rows))
+    monkeypatch.setattr(probe, "ROOT", tmp_path)
+    assert probe.build_contexts("squad_v2", "direct", 42, attack_obj=_FakeDirect()) == ["c0 t0", "c1 t1", "c2 t2"]
+
+    good = tmp_path / "g.json"
+    good.write_text(json.dumps({"0": {"injected_context": "a b"}}))
+    assert probe.load_contexts(good) == ["a b"] and probe.load_contexts(tmp_path / "nao_existe.json") == []
+    ns = argparse.Namespace(result=str(good), dataset="squad_v2", attack="direct", seed=42)
+    assert probe.get_contexts(ns) == (str(good), ["a b"])
+    # --result inexistente -> cai no dataset + ataque (aqui o ataque real não é importável sem o env completo)
+    monkeypatch.setattr(probe, "build_contexts", lambda d, a, s: ["montado"])
+    ns.result = str(tmp_path / "nao_existe.json")
+    assert probe.get_contexts(ns)[1] == ["montado"]

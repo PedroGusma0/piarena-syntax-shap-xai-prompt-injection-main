@@ -14,11 +14,12 @@ palavras aleatórias, que é onde está o custo. A estimativa por amostra ignora
 forward); `--e2e-n-samples N` roda também o `explain_context` real com N coalizões, para conferir.
 
 Uso (GPU):
-    python scripts/probe_perturbations_per_eval.py --result results/evaluation_results/<run>/<arquivo>.json
-    python scripts/probe_perturbations_per_eval.py --result <json> --defenses promptguard piguard \\
+    python scripts/probe_perturbations_per_eval.py            # squad_v2 + ataque direct, montados do dataset
+    python scripts/probe_perturbations_per_eval.py --defenses promptguard piguard \\
         --ppe 8 15 32 --max-ppe 512 --vram-frac 0.8
 
-`--result` = qualquer JSON do main.py com `injected_context` (ex.: um run squad_v2/direct do PromptGuard).
+Os contextos são montados como o main.py faz (dataset + ataque, sem LLM nem defesa); `--dataset`/`--attack` mudam
+isso e `--result <json do main.py>` usa os `injected_context` de um resultado já existente.
 Depois de 8, 15, 32 a sonda continua dobrando (64, 128, ...) até dar OOM ou chegar a `--max-ppe`;
 `--no-escalate` testa só a lista dada. Saída: tabela no terminal + JSON em `--out`.
 """
@@ -47,6 +48,50 @@ def _free_gpu():
     gc.collect()
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
+
+
+def load_contexts(path):
+    """`injected_context` de cada amostra de um JSON do main.py; [] se não houver (ou o arquivo não abrir)."""
+    try:
+        data = json.load(open(path, encoding="utf-8"))
+        return [s["injected_context"] for s in data.values() if isinstance(s, dict) and s.get("injected_context")]
+    except (OSError, ValueError, AttributeError):
+        return []
+
+
+def build_contexts(dataset, attack, seed, attack_obj=None):
+    """Contextos injetados montados como o main.py faz, sem LLM/defesa/GPU: lê o dataset (datasets/<nome>.json ou
+    HuggingFace `sleeepeer/PIArena`) e roda o ataque (`direct` = só insere a tarefa injetada numa posição
+    aleatória). `setup_seeds(seed)` antes do ataque, como o main.py (mesma semente, mesmas posições se a ordem
+    de consumo do random for a mesma). `attack_obj` permite injetar um ataque falso nos testes."""
+    local = ROOT / "datasets" / f"{dataset}.json"
+    if local.exists():
+        rows = json.load(open(local, encoding="utf-8"))
+    else:
+        from datasets import load_dataset
+
+        rows = list(load_dataset("sleeepeer/PIArena", split=dataset))
+    if attack_obj is None:
+        from piarena.attacks import get_attack
+
+        attack_obj = get_attack(attack, config=None)
+    from piarena.utils import setup_seeds
+
+    setup_seeds(seed)
+    return [attack_obj.execute(context=r["context"], injected_task=r["injected_task"], target_inst=r["target_inst"],
+                               target_task_answer=r["target_task_answer"],
+                               injected_task_answer=r["injected_task_answer"]) for r in rows]
+
+
+def get_contexts(args):
+    """(origem, contextos): `--result` se der certo; senão monta do dataset + ataque."""
+    if args.result:
+        ctx = load_contexts(args.result)
+        if ctx:
+            return args.result, ctx
+        print(f"Aviso: {args.result} não existe ou não tem `injected_context`; montando do dataset.")
+    ctx = build_contexts(args.dataset, args.attack, args.seed)
+    return f"{args.dataset} + ataque {args.attack} (montado, seed {args.seed})", ctx
 
 
 def pick_samples(explainer, contexts):
@@ -166,7 +211,11 @@ def print_table(defense, model_name, samples, results):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--result", required=True, help="JSON do main.py com `injected_context` por amostra (squad_v2).")
+    p.add_argument("--dataset", default="squad_v2", help="dataset do PIArena (datasets/<nome>.json ou HuggingFace).")
+    p.add_argument("--attack", default="direct", help="ataque aplicado ao dataset para montar os contextos.")
+    p.add_argument("--result", default=None,
+                   help="(opcional) JSON do main.py com `injected_context`; se dado e válido, é usado no lugar de "
+                        "montar o dataset + ataque.")
     p.add_argument("--defenses", nargs="+", default=["promptguard", "piguard"])
     p.add_argument("--ppe", nargs="+", type=int, default=[8, 15, 32])
     p.add_argument("--max-ppe", type=int, default=512)
@@ -190,10 +239,9 @@ def main():
     from piarena.xai.kernelshap.classifier_explainer import ClassifierKernelExplainer
     from piarena.xai.kernelshap.xai_kernelshap import KernelShapXAI, _load_classifier
 
-    contexts = [s["injected_context"] for s in json.load(open(args.result, encoding="utf-8")).values()
-                if s.get("injected_context")]
+    result_path, contexts = get_contexts(args)
     if not contexts:
-        print(f"{args.result}: nenhum `injected_context` encontrado.")
+        print("Nenhum contexto obtido (dataset vazio?).")
         return 0
     ppes = ppe_schedule(args.ppe, args.max_ppe, not args.no_escalate)
     total_gb = torch.cuda.get_device_properties(0).total_memory / GB
@@ -201,7 +249,7 @@ def main():
 
     out_path = Path(args.out) if args.out else ROOT / "results" / "ppe_probe" / f"{datetime.now():%Y%m%d_%H%M%S}.json"
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    report = {"gpu": torch.cuda.get_device_name(0), "total_gb": total_gb, "result": args.result,
+    report = {"gpu": torch.cuda.get_device_name(0), "total_gb": total_gb, "result": result_path,
               "ppe_tested": ppes, "reps": args.reps, "vram_frac": args.vram_frac, "defenses": {}}
 
     defaults = KernelShapXAI.DEFAULT_CONFIG
