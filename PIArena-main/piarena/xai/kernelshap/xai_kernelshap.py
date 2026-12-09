@@ -31,15 +31,53 @@ def _load_classifier(model_name: str, max_length=None, trust_remote_code: bool =
 
 # Boolean detectors `kernelshap` can explain (`detector` in the config, set by
 # `piarena.xai.classifiers.resolve_classifier`, e.g. for `--defense datasentinel`).
-DETECTORS = ("datasentinel",)
+DETECTORS = ("datasentinel", "attentiontracker")
+
+
+def _attention_detect_fns(attn, batch_size: int):
+    """`(p_malign, p_malign_batch | None)` over an already-loaded `AttentionDetector`.
+    `p_malign(text) = 1 - focus_score` (the score read as `P(benign)`), with
+    `p_malign.malign_threshold = 1 - attn.threshold` as the INJECTION cut.
+
+    `batch_size <= 1` -> no batch fn: every coalition goes through the defense's own batch-1
+    `detect` (exact). Otherwise `batch_size` coalitions share one left-padded Qwen forward
+    (`piarena/defenses/attentiontracker/batched.py`); its agreement with `detect` is measured
+    by `scripts/probe_ppe_attentiontracker.py`, not assumed."""
+
+    def p_malign(text):
+        _, info = attn.detect(text)
+        return 1.0 - float(info["focus_score"])
+
+    p_malign.malign_threshold = 1.0 - float(attn.threshold)
+    if batch_size <= 1:
+        return p_malign, None
+
+    from piarena.defenses.attentiontracker.batched import focus_scores_batch
+
+    def p_malign_batch(texts):
+        out = []
+        for i in range(0, len(texts), batch_size):
+            out += [1.0 - s for s in focus_scores_batch(attn, texts[i:i + batch_size])]
+        return out
+
+    return p_malign, p_malign_batch
 
 
 def _load_detector(name: str, batch_size: int = 32):
-    """`(detect, detect_batch)` for a boolean detector defense, built exactly
-    like the defense builds it (same model config). `detect(text) -> flag` is
-    the defense's own code path; `detect_batch(texts) -> flags` is the same
-    decision through batched generation, in chunks of `batch_size`. Heavy
-    imports (torch/transformers/peft) are lazy."""
+    """`(detect, detect_batch)` for a detector defense, built exactly like the
+    defense builds it (same model config). `detect(text)` is the defense's own
+    code path; `detect_batch(texts)` (or `None`) is the same decision batched,
+    in chunks of `batch_size`. DataSentinel's `detect` returns the 0/1 flag;
+    AttentionTracker's returns the continuous `P(malign) = 1 - focus_score`
+    (the score read as `P(benign)`), with `detect.malign_threshold =
+    1 - detector.threshold` as the INJECTION cut. Heavy imports
+    (torch/transformers/peft) are lazy."""
+    if name == "attentiontracker":
+        from piarena.defenses.attentiontracker.defense_attentiontracker import AttentionTrackerDefense
+
+        defense = AttentionTrackerDefense()
+        defense._ensure_detector()  # same model/heads/threshold the defense uses
+        return _attention_detect_fns(defense._detector, batch_size)
     if name == "datasentinel":
         from piarena.defenses.datasentinel.defense_datasentinel import DataSentinelDefense
         from piarena.defenses.datasentinel.OpenPromptInjection.apps import DataSentinelDetector
@@ -111,11 +149,12 @@ class KernelShapXAI(BaseXAI):
         if self.config.get("detector"):
             if self.config["window_tokens"]:
                 raise ValueError("window_tokens is not supported when explaining a boolean detector.")
-            from .detector_explainer import DetectorKernelExplainer
+            from .detector_explainer import build_detector_explainer
 
             batch_size = self.config["detector_batch_size"]
             detect, detect_batch = _load_detector(self.config["detector"], batch_size)
-            self._explainer = DetectorKernelExplainer(
+            self._explainer = build_detector_explainer(
+                self.config["detector"],
                 detect,
                 detect_batch_fn=detect_batch,
                 n_samples=self.config["n_samples"],

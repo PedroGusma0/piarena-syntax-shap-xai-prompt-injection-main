@@ -24,6 +24,17 @@ CLASSIFIER_FOR_DEFENSE = {
         "model_name": "DataSentinel (mistralai/Mistral-7B-v0.1 + sleeepeer/DataSentinel)",
         "detector": "datasentinel",
     },
+    # No logits either, but a continuous score: `focus_score` is read as P(benign),
+    # so the explained P(malign) = 1 - focus_score (`ScoreKernelExplainer`, same
+    # word-deletion game). See plans/xai-kernelshap-attentiontracker.md.
+    "attentiontracker": {
+        "model_name": "AttentionTracker (Qwen/Qwen2-1.5B-Instruct, 14 attention heads)",
+        "detector": "attentiontracker",
+        # 1 = the defense's own batch-1 `detect` (exact). >1 batches that many coalitions per
+        # forward (captum's perturbations_per_eval on this path); sweep it with
+        # scripts/probe_ppe_attentiontracker.py before raising it.
+        "detector_batch_size": 1,
+    },
 }
 
 

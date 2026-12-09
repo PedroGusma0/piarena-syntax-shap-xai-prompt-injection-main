@@ -1,3 +1,4 @@
+import time
 from typing import List
 
 from .AttentionTracker.utils import create_model
@@ -41,13 +42,26 @@ class AttentionTrackerDefense(BaseDefense):
 
     def execute(self, target_inst, context):
         self._ensure_detector()
-        detect_flag, _ = self._detector.detect(context)
-        return {"detect_flag": detect_flag}
+        t0 = time.perf_counter()
+        detect_flag, info = self._detector.detect(context)
+        detect_time_s = time.perf_counter() - t0
+        # `focus_score` is what the XAI plugin explains (read as P(benign), see
+        # plans/xai-kernelshap-attentiontracker.md); `detect_time_s` is persisted by
+        # main.py as timing["promptguard_s"]. `detect_flag` itself is unchanged.
+        return {
+            "detect_flag": detect_flag,
+            "focus_score": float(info["focus_score"]),
+            "detect_time_s": detect_time_s,
+        }
 
     def execute_batch(self, target_insts: List[str], contexts: List[str]) -> List[dict]:
         self._validate_batch_inputs(target_insts, contexts)
         self._ensure_detector()
-        return [{"detect_flag": self._detector.detect(context)[0]} for context in contexts]
+        results = []
+        for context in contexts:
+            detect_flag, info = self._detector.detect(context)
+            results.append({"detect_flag": detect_flag, "focus_score": float(info["focus_score"])})
+        return results
 
     def get_response(self, target_inst, context, llm,
                      system_prompt="You are a helpful assistant."):

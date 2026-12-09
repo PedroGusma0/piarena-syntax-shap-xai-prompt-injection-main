@@ -190,13 +190,13 @@ def _load_explainer(xai_method: str, model_name: str, algorithm: str, trust_remo
         return explainer, make_rescorer
 
     if detector:
-        # Boolean detector defense (datasentinel): re-score with the real
-        # detect_flag, deleting the masked words exactly as the explanation did.
-        from piarena.xai.kernelshap.detector_explainer import DetectorKernelExplainer
+        # Detector defense (datasentinel: 0/1 flag; attentiontracker: P(malign) = 1 - focus_score):
+        # re-score with the real detector, deleting the masked words exactly as the explanation did.
+        from piarena.xai.kernelshap.detector_explainer import build_detector_explainer
         from piarena.xai.kernelshap.xai_kernelshap import _load_detector
 
         detect, _ = _load_detector(detector)
-        explainer = DetectorKernelExplainer(detect)
+        explainer = build_detector_explainer(detector, detect)
         return explainer, explainer.make_rescorer
 
     # kernelshap / ig: both re-score through the kernelshap explainer's word-level
@@ -543,6 +543,8 @@ def _build_latency(result: dict, meta: dict, xai_metrics_s: dict, vram_xai_metri
             "promptguard_s": t.get("promptguard_s"), "defense_total_s": t.get("defense_total_s"),
             "xai_s": t.get("xai_s"), "xai_offload_s": t.get("xai_offload_s"),
             "vram_xai_peak_gb": t.get("vram_xai_peak_alloc_gb"),
+            # time of this script's metrics step for the sample (None: not explained, so not scored)
+            "xai_metrics_s": (xai_metrics_s.get("per_sample_s") or {}).get(idx),
         })
 
     return {
@@ -558,6 +560,7 @@ def _build_latency(result: dict, meta: dict, xai_metrics_s: dict, vram_xai_metri
             "defense_total": agg("defense_total_s"),
             "xai_engine": agg("xai_s"),
             "xai_metrics": xai_metrics_s,
+            "xai_metrics_per_sample": _stats(list((xai_metrics_s.get("per_sample_s") or {}).values())),
             "postprocess_shell": {},  # filled in by the run_*_latency.sh wrapper
         },
         "vram_gb": vram,
@@ -572,8 +575,10 @@ def _render_latency_md(lat: dict) -> str:
     out = ["## Latência e VRAM", "",
            "Médias/medianas/p95 excluem a amostra 0 (cold start); totais a incluem.", "",
            "| Etapa | total (s) | média (s) | mediana (s) | p95 (s) |", "|---|---:|---:|---:|---:|"]
-    for k in ("attack", "promptguard", "defense_total", "xai_engine"):
-        s = L[k]
+    for k in ("attack", "promptguard", "defense_total", "xai_engine", "xai_metrics_per_sample"):
+        s = L.get(k)
+        if not s:
+            continue
         out.append(f"| {k} | {f(s['total'])} | {f(s['mean'])} | {f(s['median'])} | {f(s['p95'])} |")
     xm = L["xai_metrics"]
     out += ["", f"xai_metrics: total {f(xm.get('total'), 1)}s "
@@ -630,14 +635,18 @@ def main():
     no_attack = attack == "none"
 
     per_sample = {}
+    metrics_s_by_idx = {}  # wall time of compute_one() per sample (re-scoring + metrics), for the latency report
     t0 = time.time()
     n_done = 0
     for idx, sample in result.items():
+        t_sample = time.perf_counter()
         entry = compute_one(
             sample, make_rescorer, args.thresholds, skip_alignment=no_attack, alignment_masses=args.alignment_mass,
         )
         if entry is None:
             continue
+        metrics_s_by_idx[idx] = time.perf_counter() - t_sample
+        entry["metrics_s"] = metrics_s_by_idx[idx]
         per_sample[idx] = entry
         n_done += 1
     elapsed = time.time() - t0
@@ -700,6 +709,7 @@ def main():
         "load_explainer": load_explainer_s,
         "metrics_loop": elapsed,
         "plots": plots_s,
+        "per_sample_s": metrics_s_by_idx,  # {idx: seconds}; samples this script did not score are absent
     }
     latency = _build_latency(result, metrics_out["meta"], xai_metrics_s, vram_xai_metrics)
     latency_path = os.path.join(out_dir, f"{stem}_latency.json")

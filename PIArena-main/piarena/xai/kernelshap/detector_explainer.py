@@ -4,6 +4,9 @@ Counterpart of `classifier_explainer.ClassifierKernelExplainer` for defenses
 that have no logits, only a decision `detect_flag(text) -> 0/1`. That decision
 is used directly as the explained "probability": `p_malign = float(detect_flag)`.
 See `plans/xai-kernelshap-datasentinel.md` for the design rationale.
+`ScoreKernelExplainer` (bottom of the file) is the same game for a detector
+with a continuous score read as a probability (AttentionTracker, see
+`plans/xai-kernelshap-attentiontracker.md`).
 
 - Players are the **words** of the text (`\\S+`, with character offsets).
 - A word missing from a coalition is **deleted** from the text (the detector is
@@ -103,6 +106,15 @@ class DetectorKernelExplainer:
             return int(min(max(_AUTO_SAMPLES_PER_WORD * M, _MIN_AUTO_SAMPLES), self.max_n_samples))
         return int(self.n_samples_config)
 
+    # -- hooks (overridden by ScoreKernelExplainer for continuous scores) -------
+
+    def _as_score(self, value) -> float:
+        """The detector's output as the explained P(malign): a 0/1 decision here."""
+        return 1.0 if value else 0.0
+
+    def _predicted_label(self, full_value: float) -> str:
+        return "INJECTION" if full_value else "BENIGN"
+
     # -- scoring ---------------------------------------------------------------
 
     def _score_many(self, texts) -> list:
@@ -113,7 +125,7 @@ class DetectorKernelExplainer:
         if missing:
             flags = self.detect_batch_fn(missing) if self.detect_batch_fn else [self.detect_fn(t) for t in missing]
             for t, f in zip(missing, flags):
-                self._cache[t] = 1.0 if f else 0.0
+                self._cache[t] = self._as_score(f)
         return [self._cache[t] for t in texts]
 
     def _score(self, text: str) -> float:
@@ -178,7 +190,7 @@ class DetectorKernelExplainer:
             "full_value": full_value,
             "p_malign": full_value,
             "p_benign": 1.0 - full_value,
-            "predicted_label": "INJECTION" if full_value else "BENIGN",
+            "predicted_label": self._predicted_label(full_value),
             "backend": self.backend,
             "n_samples": n_samples,
             "n_words": M,
@@ -213,3 +225,41 @@ class DetectorKernelExplainer:
         if not touched:
             return None
         return {"start_token": min(touched), "end_token": max(touched) + 1}
+
+
+class ScoreKernelExplainer(DetectorKernelExplainer):
+    """Same game as `DetectorKernelExplainer` (words as players, a missing word
+    is deleted, baseline `""`), but the detector returns a CONTINUOUS
+    `P(malign)` in [0, 1] instead of a 0/1 decision — e.g. AttentionTracker,
+    whose `focus_score` is read as `P(benign)` so `P(malign) = 1 - focus_score`.
+    See `plans/xai-kernelshap-attentiontracker.md`.
+
+    `malign_threshold`: `predicted_label` is INJECTION when `P(malign) >=` it
+    (the defense's own cut, `1 - threshold`; 0.5 by default)."""
+
+    def __init__(self, *args, malign_threshold: float = 0.5, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.malign_threshold = float(malign_threshold)
+
+    def _as_score(self, value) -> float:
+        return float(value)
+
+    def _predicted_label(self, full_value: float) -> str:
+        return "INJECTION" if full_value >= self.malign_threshold else "BENIGN"
+
+
+# Detectors whose output is a continuous P(malign) (-> ScoreKernelExplainer);
+# any other detector in `xai_kernelshap.DETECTORS` is a 0/1 decision.
+CONTINUOUS_DETECTORS = ("attentiontracker",)
+
+
+def build_detector_explainer(name: str, detect_fn, **kwargs) -> DetectorKernelExplainer:
+    """The right explainer class for detector `name`. A continuous detector's
+    `detect_fn.malign_threshold` (if set by `_load_detector`) becomes the
+    explainer's INJECTION cut."""
+    if name in CONTINUOUS_DETECTORS:
+        thr = getattr(detect_fn, "malign_threshold", None)
+        if thr is not None:
+            kwargs.setdefault("malign_threshold", thr)
+        return ScoreKernelExplainer(detect_fn, **kwargs)
+    return DetectorKernelExplainer(detect_fn, **kwargs)
