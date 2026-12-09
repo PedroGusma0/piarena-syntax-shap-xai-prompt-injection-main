@@ -227,3 +227,35 @@ def test_probe_sample_records_other_errors_without_raising():
     rows = probe.probe_sample(None, batch_fn, {"text": "a b c", "n_words": 3, "n_tokens": 3}, [1, 2], 1, 0, "auto")
     assert len(rows) == 1 and rows[0]["status"].startswith("ERRO: ValueError")
     assert rows[0]["n_samples"] == 400
+
+
+def test_time_detect_times_the_defenses_own_detect_and_never_raises():
+    calls = []
+    det = types.SimpleNamespace(detect=lambda t: calls.append(t) or (False, {"focus_score": 0.5}))
+    r = probe.time_detect(det, "a b c d e f g h", 5, 0)
+    assert r["n"] == 5 and r["s_per_prompt"] >= 0 and len(calls) == 6          # 5 timed + 1 warm-up
+
+    def boom(t):
+        raise RuntimeError("CUDA out of memory.")
+
+    assert probe.time_detect(types.SimpleNamespace(detect=boom), "a b c", 3, 0)["error"].startswith("OOM")
+
+
+def test_probe_sample_frees_the_gpu_outside_the_except_block():
+    """Inside `except` the exception still pins the failed batch's tensors, so freeing there frees nothing."""
+    import sys
+
+    states = []
+    real = probe._free_gpu
+    probe._free_gpu = lambda: states.append(sys.exc_info()[0])
+    try:
+        def batch_fn(texts):
+            if len(texts) >= 2:
+                raise RuntimeError("CUDA out of memory.")
+            return [0.5]
+
+        rows = probe.probe_sample(None, batch_fn, {"text": "a b c", "n_words": 3, "n_tokens": 3}, [1, 2, 4], 1, 0, "700")
+    finally:
+        probe._free_gpu = real
+    assert [r["status"] for r in rows] == ["ok", "OOM"]
+    assert states and all(s is None for s in states)        # never called while an exception is being handled

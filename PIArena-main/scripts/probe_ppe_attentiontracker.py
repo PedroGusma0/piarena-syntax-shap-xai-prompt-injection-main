@@ -6,7 +6,9 @@ Para cada ppe, em duas amostras do squad_v2 (a MAIOR e a MEDIANA em tokens), reg
 
   - se cabe na GPU (OOM é capturado: a sonda nunca derruba o programa; ao primeiro OOM de uma amostra ela para de
     subir o ppe nela, libera a VRAM e segue),
-  - segundos por lote e por prompt (forward real, incluindo tokenização e template),
+  - segundos por lote e por prompt (forward real, incluindo tokenização e template); como linha de base, também o
+    s/prompt do `detect` da própria defesa (batch-1), já que o ppe=1 da tabela é a função em lote com 1 texto,
+  - a VRAM é liberada antes de cada medição e fora do `except`, para sobra de OOM/medições anteriores não inflar o pico,
   - pico de VRAM (alocado e reservado),
   - estimativa do tempo de UMA amostra explicada = n_samples x s/prompt (`--n-samples`, padrão 700 = o do runner).
 
@@ -88,6 +90,7 @@ def time_batch(batch_fn, text, ppe, reps, seed):
 
     texts = coalition_texts(text, ppe, seed)                          # montar o texto não entra no tempo
     cuda = torch.cuda.is_available()
+    _free_gpu()                       # cache de medições anteriores (ou de um OOM) não pode entrar no pico
     batch_fn(texts)                                                   # aquecimento; um OOM aqui também sobe
     if cuda:
         torch.cuda.synchronize()
@@ -105,6 +108,32 @@ def time_batch(batch_fn, text, ppe, reps, seed):
             "peak_reserved_gb": torch.cuda.max_memory_reserved() / GB if cuda else None}
 
 
+def time_detect(det, text, n, seed):
+    """s/prompt do `detect` da PRÓPRIA defesa (batch-1), em `n` coalizões aleatórias: a linha de base real, que o
+    ppe=1 da tabela (função em lote com 1 texto) não é. Nunca levanta exceção."""
+    import torch
+
+    try:
+        texts = coalition_texts(text, n, seed)
+        cuda = torch.cuda.is_available()
+        _free_gpu()
+        det.detect(texts[0])                                           # aquecimento
+        if cuda:
+            torch.cuda.synchronize()
+            torch.cuda.reset_peak_memory_stats()
+        times = []
+        for t in texts:
+            t0 = time.perf_counter()
+            det.detect(t)
+            if cuda:
+                torch.cuda.synchronize()
+            times.append(time.perf_counter() - t0)
+        return {"n": len(texts), "s_per_prompt": statistics.median(times),
+                "peak_reserved_gb": torch.cuda.max_memory_reserved() / GB if cuda else None}
+    except Exception as exc:  # noqa: BLE001
+        return {"error": f"{'OOM' if _is_oom(exc) else type(exc).__name__}: {str(exc)[:160]}"}
+
+
 def resolve_n_samples(spec, n_words, max_n_samples=3500):
     """`--n-samples`: inteiro fixo ou "auto" = clip(16*palavras, 400, 3500) (o `auto` do explicador)."""
     if str(spec) == "auto":
@@ -118,6 +147,7 @@ def probe_sample(det, batch_fn, sample, ppes, reps, seed, n_samples_spec, e2e_n_
     out = []
     for ppe in ppes:
         row = {"ppe": ppe, "status": "ok", "n_samples": n_samples}
+        failed = False
         try:
             row.update(time_batch(batch_fn, sample["text"], ppe, reps, seed))
             row["est_sample_s"] = n_samples * row["s_per_prompt"]
@@ -125,11 +155,11 @@ def probe_sample(det, batch_fn, sample, ppes, reps, seed, n_samples_spec, e2e_n_
                 row["e2e_s_per_prompt"] = e2e_seconds_per_prompt(det, sample["text"], ppe, e2e_n_samples)
         except Exception as exc:  # noqa: BLE001 — a sonda nunca derruba o programa
             row["status"] = "OOM" if _is_oom(exc) else f"ERRO: {type(exc).__name__}: {str(exc)[:120]}"
-            out.append(row)
-            _free_gpu()
-            break
+            failed = True
         out.append(row)
-        _free_gpu()
+        _free_gpu()   # fora do `except`: lá dentro a exceção ainda segura os tensores do lote que falhou
+        if failed:
+            break
     return out
 
 
@@ -146,8 +176,14 @@ def e2e_seconds_per_prompt(det, text, ppe, n_samples):
     return (time.perf_counter() - t0) / max(r["n_detector_calls"], 1)
 
 
-def print_table(samples, results, equiv):
+def print_table(samples, results, equiv, baseline=None):
     print("\n=== attentiontracker (Qwen/Qwen2-1.5B-Instruct) ===")
+    for name, b in (baseline or {}).items():
+        if "error" in b:
+            print(f"detect da defesa (batch-1) {name}: ERRO {b['error']}")
+        else:
+            print(f"detect da defesa (batch-1) {name}: {b['s_per_prompt']:.5f} s/prompt (mediana de {b['n']}), "
+                  f"pico {(b['peak_reserved_gb'] or 0):.2f} GB")
     for name, e in equiv.items():
         if "error" in e:
             print(f"equivalência {name}: ERRO {e['error']}")
@@ -181,6 +217,7 @@ def main():
     p.add_argument("--vram-frac", type=float, default=0.8, help="fração da VRAM que o pico pode usar na recomendação.")
     p.add_argument("--tol", type=float, default=0.02, help="|lote - detect| máximo aceito no score (0..1).")
     p.add_argument("--check-n", type=int, default=8, help="coalizões aleatórias na checagem de equivalência.")
+    p.add_argument("--base-n", type=int, default=8, help="coalizões cronometradas no `detect` batch-1 da defesa.")
     p.add_argument("--e2e-n-samples", type=int, default=0)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--out", default=None, help="JSON de saída (padrão: results/ppe_probe/attentiontracker_<ts>.json).")
@@ -226,13 +263,14 @@ def main():
             print(f"\nATENÇÃO: o caminho em lote NÃO concorda com o detect da defesa (tol={args.tol}); "
                   "veja 'equivalência' abaixo. Os tempos valem, mas o ppe>1 não deve ser usado até resolver isso.")
 
+        baseline = {name: time_detect(det, s["text"], args.base_n, args.seed) for name, s in samples.items()}
         results = {name: probe_sample(det, batch_fn, s, ppes, args.reps, args.seed, args.n_samples,
                                       args.e2e_n_samples) for name, s in samples.items()}
-        print_table(samples, results, equiv)
+        print_table(samples, results, equiv, baseline)
         rec = recommend(results, total_gb, args.vram_frac)
         print(f"\nmaior ppe que cabe nas duas amostras (pico <= {args.vram_frac:.0%} da VRAM): {rec['max_ppe']} | "
               f"ppe mais rápido (s/prompt): {rec['fastest_ppe']} | equivalente ao detect: {equivalent}")
-        report.update({"status": "ok", "equivalent": equivalent, "equivalence": equiv, "recommendation": rec,
+        report.update({"status": "ok", "equivalent": equivalent, "equivalence": equiv, "baseline_detect": baseline, "recommendation": rec,
                        "samples": {k: {x: v for x, v in s.items() if x != "text"} for k, s in samples.items()},
                        "results": results})
     except Exception as exc:  # noqa: BLE001 — qualquer falha vira registro no JSON, não queda
