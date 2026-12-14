@@ -111,6 +111,18 @@ def run_cmd(cmd):
         raise SystemExit(f"command failed ({r.returncode}): {' '.join(map(str, cmd))}")
 
 
+def flatten_seconds(d, prefix=""):
+    """{nome: segundos} só com valores numéricos; dicts aninhados viram 'pai.filho' (o xai_metrics.py pode trazer
+    sub-dicts, p.ex. tempos por amostra)."""
+    out = {}
+    for k, v in (d or {}).items():
+        if isinstance(v, dict):
+            out.update(flatten_seconds(v, f"{prefix}{k}."))
+        elif isinstance(v, (int, float)) and not isinstance(v, bool):
+            out[f"{prefix}{k}"] = v
+    return out
+
+
 def fmt_table(rows, headers):
     w = [max(len(str(x)) for x in col) for col in zip(headers, *rows)]
     line = lambda r: "  ".join(str(x).ljust(w[i]) if i == 0 else str(x).rjust(w[i]) for i, x in enumerate(r))  # noqa: E731
@@ -291,14 +303,14 @@ def main():
     }
     (out_root / "pipeline_latency.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
 
-    f = lambda v: "—" if v is None else f"{v:.3f}"  # noqa: E731
+    f = lambda v: f"{v:.3f}" if isinstance(v, (int, float)) and not isinstance(v, bool) else "—"  # noqa: E731
     lines = [f"Pipeline {name}: {len(rows)} linhas -> {len(blocked)} bloqueadas -> {len(incs)} relatórios"
              + (" [LLMs FALSOS]" if a.fake_llms else ""), "",
              "Etapas (s):", fmt_table([[k, f(v)] for k, v in stages.items()] + [["TOTAL", f(total_s)]],
                                       ["etapa", "segundos"])]
     if xai_metrics_internal:
         lines += ["", "Internos do xai_metrics.py (s):",
-                  fmt_table([[k, f(v)] for k, v in xai_metrics_internal.items()], ["etapa", "segundos"])]
+                  fmt_table([[k, f(v)] for k, v in flatten_seconds(xai_metrics_internal).items()], ["etapa", "segundos"])]
     cols = ["attack_s", "promptguard_s", "xai_s", "3a_evidence", "3b_figure_en", "3c_qwen_classify",
             "3c_gemma3_classify", "3e_incident"]
     lines += ["", "Por amostra (s):", fmt_table(

@@ -184,3 +184,13 @@ def test_pipeline_script_smoke_cpu(tmp_path):
         assert (out / "pipeline_latency.txt").exists() and (out / "vom_llm_kappa.json").exists()
     finally:
         shutil.rmtree(out, ignore_errors=True)
+
+
+def test_pipeline_flatten_seconds_tolerates_nested_and_non_numeric():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("rip", ROOT / "scripts" / "run_incident_pipeline.py")
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    d = {"total": 3.0, "plots": 1, "per_sample": {"0": 0.5, "1": 0.7}, "note": "x", "ok": True, "none": None}
+    assert m.flatten_seconds(d) == {"total": 3.0, "plots": 1, "per_sample.0": 0.5, "per_sample.1": 0.7}
+    assert m.flatten_seconds(None) == {}
