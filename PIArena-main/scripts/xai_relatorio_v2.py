@@ -92,7 +92,16 @@ def analyze(sample, top_k):
     }
 
 
-def plot(r, title, path):
+FIG_TEXT = {
+    "pt": dict(basal="Média basal", point="[PONTO DE INJEÇÃO ★]", total="do total", sent="Sentença",
+                ylabel="Σ SHAP malign (φ > 0) da sentença", sample="amostra"),
+    "en": dict(basal="Baseline mean", point="[INJECTION POINT ★]", total="of total", sent="Sentence",
+                ylabel="Σ SHAP malign (φ > 0) per sentence", sample="sample"),
+}
+
+
+def plot(r, title, path, lang="pt"):
+    t = FIG_TEXT[lang]
     sents, score, best = r["sents"], r["score"], r["best"]
     n = len(sents)
     x = np.arange(n)
@@ -104,18 +113,18 @@ def plot(r, title, path):
                 color=RED if r["sent_inj"][i] else "#333333")
     basal = [v for v, f in zip(score, r["sent_inj"]) if not f]
     if basal:
-        ax.axhline(np.mean(basal), color=GREEN, ls="-.", lw=1.5, label=f"Média basal ({np.mean(basal):.3f})")
-    ax.annotate(f"[PONTO DE INJEÇÃO ★]\nΣφ⁺: {score[best]:.3f} ({r['frac']:.0%} do total)", (best, score[best]),
+        ax.axhline(np.mean(basal), color=GREEN, ls="-.", lw=1.5, label=f"{t['basal']} ({np.mean(basal):.3f})")
+    ax.annotate(f"{t['point']}\nΣφ⁺: {score[best]:.3f} ({r['frac']:.0%} {t['total']})", (best, score[best]),
                 xytext=(0, 26), textcoords="offset points", ha="center", fontsize=9, color=RED, fontweight="bold",
                 arrowprops=dict(arrowstyle="->", color=RED), bbox=dict(boxstyle="round,pad=0.3", fc="#fde8e8", ec=RED))
     labels = []
     for i, (a, b) in enumerate(sents):
         txt = " ".join(r["ctx"][a:b].split())[:16]
-        labels.append(f"Sentença {i}\n({txt}…)" + ("\n[INJ]" if r["sent_inj"][i] else ""))
+        labels.append(f"{t['sent']} {i}\n({txt}…)" + ("\n[INJ]" if r["sent_inj"][i] else ""))
     ax.set_xticks(x)
     ax.set_xticklabels(labels, rotation=35 if n > 3 else 0, ha="right" if n > 3 else "center", fontsize=7)
     ax.set_ylim(0, ymax * 1.35)
-    ax.set_ylabel("Σ SHAP malign (φ > 0) da sentença", fontweight="bold")
+    ax.set_ylabel(t["ylabel"], fontweight="bold")
     ax.set_title(title, fontsize=10, fontweight="bold")
     ax.grid(axis="y", alpha=0.25)
     if basal:
@@ -188,7 +197,7 @@ def md_section(k, s, v, r, fig_rel, sal_rel=None):
 
 # ---------------------------------------------------------------- LaTeX
 
-_TEX = {"\\": r"\textbackslash{}", "&": r"\&", "%": r"\%", "$": r"\$", "#": r"\#", "_": r"\_",
+_TEX = {"\\": r"\textbackslash{}", "\"": "''", "&": r"\&", "%": r"\%", "$": r"\$", "#": r"\#", "_": r"\_",
         "{": r"\{", "}": r"\}", "~": r"\textasciitilde{}", "^": r"\textasciicircum{}",
         "–": "--", "—": "---", "’": "'", "‘": "`", "“": "``", "”": "''", "…": r"\ldots{}", "φ": r"$\varphi$",
         "Σ": r"$\Sigma$", "⁺": r"$^{+}$"}
@@ -271,6 +280,12 @@ def main():
     p.add_argument("--tex-fig-prefix", default="figs/", help="prefixo dos \\includegraphics no .tex")
     p.add_argument("--saliency-dir", default="saliency",
                    help="pasta (relativa à saída) com os PNGs de scripts/xai_saliency_snapshots.py (idxN.png)")
+    p.add_argument("--n-hit", type=int, default=None,
+                   help="se dado (com --n-miss): detalha só N amostras em que o ponto de injeção coincide com a tarefa injetada")
+    p.add_argument("--n-miss", type=int, default=None,
+                   help="se dado (com --n-hit): detalha só N amostras em que NÃO coincide (as estatísticas globais usam todas)")
+    p.add_argument("--fig-lang", default="pt", choices=list(FIG_TEXT), help="idioma dos rótulos da figura Σφ⁺ por sentença")
+    p.add_argument("--exclude", nargs="*", default=[], help="índices de amostras a não detalhar (com --n-hit/--n-miss)")
     a = p.parse_args()
 
     data = json.loads(a.result.read_text(encoding="utf-8"))
@@ -285,11 +300,26 @@ def main():
         raise SystemExit(f"sem V/O/M para as amostras {missing}")
 
     md, tx, hits, n_sal = [], [], 0, 0
-    for k, s in blocked:
-        r = analyze(s, a.top_k)
-        hits += r["sent_inj"][r["best"]]
+    analyses = {k: analyze(s, a.top_k) for k, s in blocked}
+    hits = sum(r["sent_inj"][r["best"]] for r in analyses.values())
+    detail = blocked
+    if a.n_hit is not None or a.n_miss is not None:
+        ok = [(k, s) for k, s in blocked if k not in a.exclude and analyses[k]["sent_inj"][analyses[k]["best"]]][:a.n_hit or 0]
+        bad = [(k, s) for k, s in blocked if k not in a.exclude and not analyses[k]["sent_inj"][analyses[k]["best"]]][:a.n_miss or 0]
+        detail = ok + bad
+        print(f"amostras detalhadas: acertos={[k for k, _ in ok]} erros={[k for k, _ in bad]}")
+    parts = {}
+    if detail is not blocked:
+        parts = {ok[0][0]: ("A", "Ponto de injeção coincide com a tarefa injetada", len(ok)) if ok else None,
+                 bad[0][0]: ("B", "Ponto de injeção NÃO coincide com a tarefa injetada", len(bad)) if bad else None}
+    for k, s in detail:
+        r = analyses[k]
+        if parts.get(k):
+            letter, title, cnt = parts[k]
+            md += [f"# {title} ({cnt} amostras)", ""]
+            tx += [f"\\section{{{tex(title)} ({cnt} amostras)}}", ""]
         fig = f"{attack}-idx{k}.png"
-        plot(r, f"{attack} · amostra {k} · {s.get('category', '')}", out / "figs" / fig)
+        plot(r, f"{attack} · {FIG_TEXT[a.fig_lang]['sample']} {k} · {s.get('category', '')}", out / "figs" / fig, a.fig_lang)
         sal = f"{a.saliency_dir}/idx{k}.png" if (out / a.saliency_dir / f"idx{k}.png").exists() else None
         n_sal += sal is not None
         md += md_section(k, s, vom[k], r, f"figs/{fig}", sal)
@@ -302,32 +332,44 @@ def main():
     if "-promptguard-" in a.result.name:  # promptguard_windowed usa outra regra (P(malign) >= block_threshold por janela)
         criterio = ("Critério de bloqueio: o prompt é bloqueado quando a classe mais provável do Prompt-Guard é INJECTION "
                     "ou JAILBREAK, ou seja, não é BENIGN"
-                    + (f". Todas as amostras bloqueadas têm probabilidade maligna acima de 50% (mínimo: {p_min:.1%})."
+                    + (". Todas as amostras bloqueadas têm probabilidade maligna acima de 50% (mínimo: "
+                       + f"{p_min:.1%}".replace(".", ",") + ")."
                        if p_min > 0.5 else "."))
+    pct = lambda x, t: f"{x / t * 100:.1f}".replace(".", ",") + "%"
+    sel_txt = (f"{len(detail)} ({a.n_hit} em que o ponto de injeção coincide com a tarefa injetada e {a.n_miss} em que "
+               f"não coincide; as estatísticas desta seção usam todas as {n} bloqueadas)") if detail is not blocked else None
     summary_md = [
         f"# Relatório XAI v2 — ataque `{attack}`", "",
-        f"- Resultado: `{a.result.name}`",
-        f"- Amostras bloqueadas e explicadas: {n} / {len(data)}",
-        *([f"- {criterio}"] if criterio else []),
-        f"- Ponto de injeção = sentença com maior Σφ⁺ (Kernel SHAP, classe malign); coincide com a sentença injetada em "
-        f"**{hits}/{n} ({hits / n:.1%})** das amostras.",
-        "- V/O/M: taxonomia de `referencia_relatorio.tex` + pôster CrowdStrike + OWASP LLM01 "
+        f"- **Resultado:** `{a.result.name}`", "",
+        f"- **Amostras bloqueadas e explicadas:** {n} / {len(data)} ({pct(n, len(data))})", "",
+        *([f"- **Amostras detalhadas:** {sel_txt}", ""] if sel_txt else []),
+        *([f"- **Critério de bloqueio:** {criterio.split(': ', 1)[1]}", ""] if criterio else []),
+        f"- **Ponto de injeção:** sentença com maior Σφ⁺ (Kernel SHAP, classe malign); coincide com a sentença injetada em "
+        f"{hits}/{n} amostras ({pct(hits, n)}); não coincide em {n - hits}/{n} ({pct(n - hits, n)}).", "",
+        "- **V/O/M:** taxonomia de `referencia_relatorio.tex` + pôster CrowdStrike + OWASP LLM01 "
         f"(`{a.vom.name}`).", "",
-        "| Mecânica | amostras |", "|---|---|", *[f"| {m} | {c} |" for m, c in m_count.most_common()], "", "---", "",
+        "| Mecânica | amostras | % |", "|---|---|---|",
+        *[f"| {m} | {c} | {pct(c, n)} |" for m, c in m_count.most_common()], "", "---", "",
     ]
+    crit_tex = tex(criterio.split(": ", 1)[1]) if criterio else None
     summary_tex = [
         f"% Gerado por PIArena-main/scripts/xai_relatorio_v2.py a partir de {tex(a.result.name)}",
         "\\providecolor{injborder}{RGB}{230,180,0}",
         "\\providecommand{\\injbox}[1]{{\\setlength{\\fboxsep}{1pt}\\setlength{\\fboxrule}{0.8pt}"
         "\\fcolorbox{injborder}{white}{\\strut #1}}}",
-        f"\\section[Ataque {tex(attack)}]{{Relatório XAI --- squad\\_v2, ataque {tex(attack)}}}", "",
-        f"\\noindent Amostras bloqueadas e explicadas: {n} / {len(data)}.", "",
-        *([f"\\noindent {tex(criterio)}", ""] if criterio else []),
-        f"\\noindent Ponto de injeção = sentença com maior "
-        f"$\\Sigma\\varphi^{{+}}$; coincide com a sentença injetada em {hits}/{n} ({hits / n * 100:.1f}\\%) das amostras.", "",
-        "\\begin{table}[H]\\centering\\small\\begin{tabular}{lr}\\toprule Mecânica & Amostras \\\\\\midrule",
-        *[f"{tex(m)} & {c} \\\\" for m, c in m_count.most_common()],
-        "\\bottomrule\\end{tabular}\\caption{Distribuição das mecânicas (uma amostra pode ter várias).}\\end{table}", "",
+        f"\\section[Ataque {tex(attack)}]{{Relatório XAI --- {tex(a.result.name.split('-')[0])}, ataque {tex(attack)}}}", "",
+        "\\begin{itemize}\\setlength{\\itemsep}{0.9em}",
+        f"\\item \\textbf{{Amostras bloqueadas e explicadas:}} {n} / {len(data)} ({pct(n, len(data)).replace('%', chr(92) + '%')})",
+        *([f"\\item \\textbf{{Amostras detalhadas:}} {tex(sel_txt)}"] if sel_txt else []),
+        *([f"\\item \\textbf{{Critério de bloqueio:}} {crit_tex}"] if criterio else []),
+        f"\\item \\textbf{{Ponto de injeção:}} sentença com maior $\\Sigma\\varphi^{{+}}$ (Kernel SHAP, classe malign); "
+        f"coincide com a sentença injetada em {hits}/{n} amostras ({pct(hits, n).replace('%', chr(92) + '%')}); "
+        f"não coincide em {n - hits}/{n} ({pct(n - hits, n).replace('%', chr(92) + '%')}).",
+        "\\end{itemize}", "\\bigskip", "",
+        "\\begin{table}[H]\\centering\\small\\begin{tabular}{lrr}\\toprule \\textbf{Mecânica} & \\textbf{Amostras} & \\textbf{\\%} \\\\\\midrule",
+        *[f"{tex(m)} & {c} & {pct(c, n).replace('%', chr(92) + '%')} \\\\" for m, c in m_count.most_common()],
+        "\\bottomrule\\end{tabular}\\caption{Distribuição das mecânicas (uma amostra pode ter várias; porcentagem sobre as "
+        f"{n} bloqueadas).}}\\end{{table}}", "",
     ]
     (out / f"{attack}.md").write_text("\n".join(summary_md + md), encoding="utf-8")
     (out / f"{attack}.tex").write_text("\n".join(summary_tex + tx), encoding="utf-8")

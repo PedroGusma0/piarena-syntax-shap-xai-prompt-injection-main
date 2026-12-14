@@ -18,7 +18,7 @@
 #      LIMIT=2 bash scripts/<este>.sh                          (teste curto: só as 2 primeiras amostras)
 #      N_SAMPLES=700 (default) | N_SAMPLES=auto (= clip(16*palavras, 400, 3500)) | N_SAMPLES=400 ...
 #      DETECTOR_BATCH=32 (default) | 1 (exato) | 64 ...  (= perturbations_per_eval do captum neste caminho)
-#      SALIENCY_CMAX=3 (default; escala de cor dos mapas de saliência. Os outros runners usam 0.3)
+#      SALIENCY_CMAX=0.3 (default; escala de cor dos mapas de saliência, igual aos outros runners)
 #      FRESH=0 bash scripts/<este>.sh                          (RETOMA: não apaga o resultado anterior)
 # Em background: nohup bash scripts/<este>.sh > /dev/null 2>&1 &   (o log vai para logs/<NAME>.log)
 set -euo pipefail
@@ -33,7 +33,7 @@ SEED=${SEED:-42}
 LIMIT=${LIMIT:-}   # vazio = dataset inteiro
 N_SAMPLES=${N_SAMPLES:-700}
 DETECTOR_BATCH=${DETECTOR_BATCH:-32}
-SALIENCY_CMAX=${SALIENCY_CMAX:-3}
+SALIENCY_CMAX=${SALIENCY_CMAX:-0.3}
 FRESH=${FRESH:-1}
 NAME=kernelshap_captum_attentiontracker_latency_${DATASET}_${ATTACK}_n${N_SAMPLES}_b${DETECTOR_BATCH}
 LIMIT_ARGS=()
