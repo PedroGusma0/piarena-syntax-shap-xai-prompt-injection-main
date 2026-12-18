@@ -41,6 +41,8 @@ from typing import Optional
 
 import numpy as np
 
+from . import grouping as _grouping  # pure Python (no torch), cheap to import
+
 log = logging.getLogger(__name__)
 
 # HF's default `model_max_length` sentinel for tokenizers that never had an
@@ -100,6 +102,9 @@ class ClassifierKernelExplainer:
         max_length: Optional[int] = None,
         backend: str = "captum",
         window_tokens: Optional[int] = None,
+        group_by: str = "word",
+        group_size: Optional[int] = None,
+        group_unit: str = "chars",
     ):
         """
         Parameters
@@ -139,7 +144,19 @@ class ClassifierKernelExplainer:
             into windows of this many tokens (`piarena.windowing`, the same
             split `promptguard_windowed` uses) and runs one independent Kernel
             SHAP game per window. `None` keeps the whole-context behavior.
+        group_by : "word" (default — one player per word, the original behavior,
+            bit-for-bit unchanged) | "sentence" (one player per sentence) | "chunk"
+            (one player per block of ~`group_size` `group_unit`s). With a non-"word"
+            grouping every returned `tokens[i]`/`values[i]`/`injected_span` index refers
+            to a GROUP, `n_words` is the number of groups, and the result carries a
+            `grouping` dict. See `grouping.py`.
+        group_size, group_unit : block size for `group_by="chunk"`, in "chars" (default)
+            or "words". Ignored by the other groupings.
         """
+        if group_by not in _grouping.GROUP_BY:
+            raise ValueError(f"Unknown group_by {group_by!r}, expected one of {_grouping.GROUP_BY}.")
+        if group_by == "chunk":
+            _grouping.chunk_spans("", group_size, group_unit)  # validates size/unit eagerly
         if not getattr(tokenizer, "is_fast", False):
             raise RuntimeError(
                 f"ClassifierKernelExplainer requires a fast tokenizer with working "
@@ -156,6 +173,9 @@ class ClassifierKernelExplainer:
         self.perturbations_per_eval = perturbations_per_eval
         self.backend = backend
         self.window_tokens = window_tokens
+        self.group_by = group_by
+        self.group_size = group_size
+        self.group_unit = group_unit
 
         # `max_length=None` (the default, i.e. no explicit request) means NO
         # truncation — `_tokenize_content` must score exactly the same
@@ -231,6 +251,11 @@ class ClassifierKernelExplainer:
         )
 
     def _resolve_n_samples(self, M: int) -> int:
+        # Same budget for every grouping. Shrinking it for the few-player (sentence/chunk) games was
+        # tried and measured against brute-force Shapley: when more than one group carries a trigger
+        # (e.g. a chunk boundary cuts the injection), captum's sampling error grew to ~0.1-0.15 at 256
+        # samples vs ~0.03-0.04 at 2048 (and 0 when a single group carries the trigger). Accuracy over
+        # latency here, so the original `2*M + 2048` is kept; `n_samples` in the config still overrides.
         if self.n_samples_config == "auto":
             return min(2 * M + 2048, self.max_n_samples)
         return int(self.n_samples_config)
@@ -293,7 +318,37 @@ class ClassifierKernelExplainer:
         feature_mask = torch.tensor(remapped, dtype=torch.long)
         M_words = len(seen)
 
+        if self.group_by != "word":
+            feature_mask, M_words = self._regroup_features(text, feature_mask, content_offsets)
+
         return prefix_ids, suffix_ids, content_ids, feature_mask, M_words, content_offsets
+
+    def _regroup_features(self, text: str, feature_mask, content_offsets):
+        """Collapse the word-level `feature_mask` (token -> word id) into a group-level one
+        (token -> group id), so a Kernel SHAP player becomes a sentence / chunk instead of a
+        word. Every downstream consumer (`_word_strings`, the captum/shap backends, the
+        rescorer, `_word_span`) only reads `feature_mask`/`M`, so they work unchanged.
+        Returns `(feature_mask, n_groups)`; group ids are 0..n_groups-1 in text order."""
+        import torch
+
+        word_ids = feature_mask.tolist()
+        n_words = (max(word_ids) + 1) if word_ids else 0
+        starts = [None] * n_words
+        for (a, b), w in zip(content_offsets, word_ids):
+            if b > a and (starts[w] is None or a < starts[w]):
+                starts[w] = a
+        # a word made only of zero-width subtokens has no start: inherit the previous word's
+        for w in range(n_words):
+            if starts[w] is None:
+                starts[w] = starts[w - 1] if w else 0
+        spans = _grouping.group_spans(text, self.group_by, self.group_size, self.group_unit)
+        if not spans:
+            return feature_mask, n_words
+        word_group = _grouping.assign_words(starts, spans)
+        # relabel densely (a span with no word start inside would otherwise leave a hole)
+        dense = {g: i for i, g in enumerate(sorted(set(word_group)))}
+        grouped = torch.tensor([dense[word_group[w]] for w in word_ids], dtype=torch.long)
+        return grouped, len(dense)
 
     def _word_strings(self, text: str, content_offsets, feature_mask, M_words: int) -> list:
         """Reconstruct one display string per word feature by slicing the
@@ -516,6 +571,9 @@ class ClassifierKernelExplainer:
             # max_n_samples).
             "n_samples": n_samples,
             "n_words": M_words,
+            **({"grouping": {"group_by": self.group_by, "group_size": self.group_size,
+                             "group_unit": self.group_unit, "n_groups": M_words}}
+               if self.group_by != "word" else {}),
             "_feature_mask": feature_mask,
             "_content_ids": content_ids,
             "_prefix_ids": prefix_ids,

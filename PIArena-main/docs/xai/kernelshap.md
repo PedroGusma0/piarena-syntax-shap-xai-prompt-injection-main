@@ -103,7 +103,18 @@ Samples the defense did **not** block get `xai_result: null` — no explanation 
 - `perturbations_per_eval` (default `8`) — batch size for scoring sampled coalitions: captum's own native batching knob for that backend, and the chunk size used internally to batch the `shap` backend's `f(X)`.
 - `baseline_token` (default `"mask"`) — which special token stands in for a "missing" word (`"mask"` | `"pad"` | `"unk"`, falls back through that order if the preferred one isn't defined on the tokenizer). This is a fixed reference value, not a sampled background distribution.
 - `window_tokens` (default `None`) — see "Windowed explanation" above; set by `--window_tokens`.
+- `group_by` (default `"word"`), `group_size`, `group_unit` (`"chars"`|`"words"`) — who the players are; see "Group players" below. CLI: `--xai_group_by`, `--xai_group_size`, `--xai_group_unit`.
 - `max_length` (default `None`) — truncation length. `None` (the default) means **no truncation**: `context` is scored in full, matching `PromptGuardDefense.execute`'s own untruncated scoring (it calls the HF `pipeline` with no truncation kwarg at all). Set an explicit int only to bound cost for very long contexts — this is an opt-in accuracy/cost tradeoff, since a truncated explanation may no longer cover the same text the defense actually saw if the injected task falls past the cutoff; using it logs a warning. An explicit value is still guarded against the tokenizer's own absurd `model_max_length` sentinel default.
+
+## Group players (`group_by`)
+
+By default every **word** is a player (`group_by="word"`, unchanged). With `group_by="sentence"` a player is a sentence (split at `. ! ?` followed by whitespace and an upper-case letter/digit); with `group_by="chunk"` a player is a block of ~`group_size` characters (or words, `group_unit="words"`), cut between words regardless of punctuation. The coalition game, masking (`[MASK]` in place of an absent group, the full-length prompt always reaches the classifier) and backend are the same; only `feature_mask` (token → player) changes. Consequences:
+
+- `tokens[i]`/`values[i]`/`injected_span` index **groups**; `n_words` is the number of groups and `xai_result.context.grouping` records `group_by/group_size/group_unit/n_groups` (absent for word-level runs, so old result files are unaffected).
+- Each φ is the group's contribution **given the rest of the prompt**: it is not invariant across prompts (the same benign sentence gets a different φ in a benign and in a malign prompt). It localizes the injection *within* a prompt; it does not give prompt-independent per-sentence scores.
+- `n_samples="auto"` keeps `min(2*M + 2048, max_n_samples)` with M = number of groups. A smaller budget for the few-player game was measured against brute-force Shapley and rejected: with a saturating classifier and more than one trigger-carrying group (e.g. a chunk cutting the injection), captum's max error was ~0.10–0.15 at 256 samples and ~0.03–0.04 at 2048.
+- `scripts/xai_metrics.py` reads `grouping` from the result and re-scores with the same players; `scripts/xai_group_injection_points.py` draws one bar per player (injection point) and compares runs (char-level recall/precision of the top-1/top-2 players, plus latency).
+- Classifier path only (not the boolean-detector path). Experiment script: `scripts/run_kernelshap_captum_promptguard_squad_v2_direct_group_players.sh` (run 1 = sentences, run 2 = ~90-char chunks).
 
 ## Windowed explanation (`window_tokens`)
 

@@ -42,7 +42,7 @@ def test_incident_has_nist_sections_and_never_invents_fields():
         assert h in md, h
     for h in ("Prioritization", "Notification", "custody", "Checklist", "Lessons learned", "Limitations"):
         assert h not in md, h                                         # seções 5-11 removidas do relatório (por ora)
-    assert NA in md
+    assert NA not in md                                                # o único campo 'não registrado' (Detected at) saiu do .md
     for gone in ("Assigned analyst", "Current status", "Human review required", "4. Classification", "Incident details", "Reporter contact"):
         assert gone not in md, gone                                    # modelo do usuário: sem esses campos nem seção 4
     assert inc["handler"] == "unassigned" and inc["status"] == "new"   # continuam no .json
@@ -58,6 +58,8 @@ def test_header_has_timestamp_and_versions():
     assert "Report generated at | 2026-12-11T10:00:00-03:00" in md
     assert "Report version | 1.1" in md and "V/O/M taxonomy | berini2026-v1" in md and "PIArena" in md
     assert "2026-12-11T09:59:00-03:00" in md and "google/gemma-3-4b-it" in md   # quando/qual modelo classificou
+    assert "Detected at" not in md and "Detected by | promptguard" in md        # "Detected at" saiu da tabela do .md
+    assert "detected_at" in inc["detection"]                                    # mas continua no .json
 
 
 def test_vom_is_inserted_into_template_and_llm_free_text_stays_out_of_report():
@@ -166,7 +168,11 @@ def test_pipeline_script_smoke_cpu(tmp_path):
     pytest.importorskip("matplotlib")
     pytest.importorskip("numpy")
     res = tmp_path / "squad_v2-Qwen-direct-promptguard-kernelshap-42.json"
-    res.write_text(json.dumps({"0": _sample(), "1": _sample(), "2": {"defense_result": {"detect_flag": False}}}))
+    def with_ns():
+        smp = _sample()
+        smp["xai_result"]["context"].update(n_samples=2000, n_words=len(smp["xai_result"]["context"]["tokens"]))
+        return smp
+    res.write_text(json.dumps({"0": with_ns(), "1": with_ns(), "2": {"defense_result": {"detect_flag": False}}}))
     name = f"pytest_pipeline_{tmp_path.name}"
     out = ROOT / "results" / "evaluation_results" / name
     try:
@@ -182,6 +188,22 @@ def test_pipeline_script_smoke_cpu(tmp_path):
             assert st in lat["stage_seconds"], st
         assert set(lat["per_sample"]) == {"0", "1", "2"} and lat["per_sample"]["2"]["blocked"] is False
         assert (out / "pipeline_latency.txt").exists() and (out / "vom_llm_kappa.json").exists()
+        dev = (out / "dev_summary.md").read_text()                                  # resumo do desenvolvedor
+        assert "Justificativa" in dev and "Fake classifier for the CPU smoke test." in dev
+        assert lat["per_sample"]["0"]["n_samples"] == 2000 and "n_samples=2000 coalizões" in dev   # n_samples do KernelSHAP
+        assert "Kappa de Cohen" in dev and "3c_qwen_load" in dev and "Por amostra" in dev
+        for md in (out / "incident_reports").glob("INC-*.md"):                      # ...e a justificativa fica fora do relatório
+            assert "Fake classifier" not in md.read_text()
+        from piarena.xai.vom.pdf import find_chrome
+        try:
+            import markdown  # noqa: F401
+            can_pdf = find_chrome() is not None
+        except ImportError:
+            can_pdf = False
+        if can_pdf:                                                                 # PDF é gerado por padrão
+            pdfs = list((out / "incident_reports").glob("INC-*.pdf"))
+            assert len(pdfs) == 2 and all(p.read_bytes().startswith(b"%PDF") for p in pdfs)
+            assert "3g_pdf (sum over samples)" in lat["stage_seconds"]
     finally:
         shutil.rmtree(out, ignore_errors=True)
 
@@ -194,3 +216,25 @@ def test_pipeline_flatten_seconds_tolerates_nested_and_non_numeric():
     d = {"total": 3.0, "plots": 1, "per_sample": {"0": 0.5, "1": 0.7}, "note": "x", "ok": True, "none": None}
     assert m.flatten_seconds(d) == {"total": 3.0, "plots": 1, "per_sample.0": 0.5, "per_sample.1": 0.7}
     assert m.flatten_seconds(None) == {}
+
+
+def test_render_pdf_never_raises_without_browser_and_no_pdf_flag(tmp_path, monkeypatch):
+    from piarena.xai.vom import pdf
+    md = tmp_path / "INC-1.md"
+    md.write_text("# t\n\n| a | b |\n|---|---|\n| 1 | 2 |\n")
+    msgs = []
+    monkeypatch.setattr(pdf, "find_chrome", lambda: None)
+    assert pdf.render_pdf(md, warn=msgs.append) is None and any("Chrome" in m for m in msgs)
+    assert not list(tmp_path.glob("*.pdf")) and not list(tmp_path.glob(".*.html"))   # sem lixo
+
+
+def test_render_pdf_makes_pdf_and_cleans_temp_html(tmp_path):
+    from piarena.xai.vom import pdf
+    pytest.importorskip("markdown")
+    if pdf.find_chrome() is None:
+        pytest.skip("sem Chrome/Chromium")
+    md = tmp_path / "INC-1.md"
+    md.write_text("# t\n\n> **V, O, M classification**\n\n```text\nfoo\n```\n")
+    out = pdf.render_pdf(md)
+    assert out == tmp_path / "INC-1.pdf" and out.read_bytes().startswith(b"%PDF")
+    assert not list(tmp_path.glob(".*.html"))

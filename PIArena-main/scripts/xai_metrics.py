@@ -167,8 +167,19 @@ def load_json(path):
         return json.load(f)
 
 
+def _result_grouping(result: dict) -> dict:
+    """`grouping` dict (group_by/group_size/group_unit) that the kernelshap explainer recorded in
+    `xai_result.context` when the run used a non-word grouping; `{}` for a word-level run, so
+    every pre-existing result file keeps being re-scored exactly as before."""
+    for sample in result.values():
+        g = ((sample.get("xai_result") or {}).get("context") or {}).get("grouping")
+        if g:
+            return {k: g[k] for k in ("group_by", "group_size", "group_unit") if k in g}
+    return {}
+
+
 def _load_explainer(xai_method: str, model_name: str, algorithm: str, trust_remote_code: bool = False,
-                    detector: str | None = None):
+                    detector: str | None = None, grouping: dict | None = None):
     """Returns `(explainer, make_rescorer)` — `make_rescorer(context)` builds
     a `rescore_fn(keep_mask) -> float` closure using exactly the masking
     mechanism the given method's own explainer uses. Deferred, heavy imports
@@ -207,7 +218,9 @@ def _load_explainer(xai_method: str, model_name: str, algorithm: str, trust_remo
     tokenizer, model = _load_classifier(model_name, trust_remote_code=trust_remote_code)
     # `backend=` doesn't matter here — re-scoring (make_rescorer) never calls
     # captum or shap, it only runs the model directly. Left at the default.
-    explainer = ClassifierKernelExplainer(model, tokenizer)
+    # `grouping` (non-empty only for a sentence/chunk run) makes the rescorer's keep-mask index the
+    # same players the explanation used; empty -> the original word-level explainer.
+    explainer = ClassifierKernelExplainer(model, tokenizer, **(grouping or {}))
     return explainer, explainer.make_rescorer
 
 
@@ -627,7 +640,7 @@ def main():
     t_load = time.perf_counter()
     explainer, make_rescorer = _load_explainer(
         xai_method, model_name, args.algorithm, classifier.get("trust_remote_code", False),
-        detector=classifier.get("detector"),
+        detector=classifier.get("detector"), grouping=_result_grouping(result),
     )
     load_explainer_s = time.perf_counter() - t_load
 

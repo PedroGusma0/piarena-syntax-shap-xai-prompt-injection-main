@@ -20,6 +20,14 @@ relatórios e índice. Grava em `results/evaluation_results/<name>/`: `incident_
 `xai_metrics.py`). Só amostras **bloqueadas** viram relatório: com `--limit 5` no `ppe8` a 5ª linha não é bloqueada e saem
 4 relatórios. Teste em CPU: `--result <resultado>.json --skip-main --skip-xai-metrics --fake-llms`.
 
+## PDF
+
+Cada relatório vira também um `INC-<id>.pdf` ao lado do `.md` (`piarena/xai/vom/pdf.py`: `markdown` + Chrome/Chromium headless). É o padrão em `scripts/xai_incident_report.py` e `scripts/run_incident_pipeline.py` (etapa `3g_pdf` nas latências); `--no-pdf` desliga. Sem navegador ou sem o pacote `markdown` só há um aviso.
+
+## Resumo do desenvolvedor
+
+`scripts/run_incident_pipeline.py` também grava `dev_summary.md` (`piarena/xai/vom/dev_summary.py`): respostas dos dois LLMs **com justificativa**, latências por etapa/amostra e kappa. É material de desenvolvimento; não entra nos relatórios de incidente.
+
 ## Mapeamento NIST → seção do relatório
 
 | Seção do relatório | Origem no NIST SP 800-61r2 |

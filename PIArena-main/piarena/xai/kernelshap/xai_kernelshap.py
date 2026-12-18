@@ -125,6 +125,14 @@ class KernelShapXAI(BaseXAI):
         # defense; results land in `xai_result["windows"]` (and a flat
         # `xai_result["context"]` view with `windowed: True`).
         "window_tokens": None,
+        # Who the Kernel SHAP players are. "word" (default) = one player per word, the original
+        # behavior. "sentence" = one player per sentence (split at ". ! ?"); "chunk" = one player
+        # per block of ~`group_size` `group_unit`s ("chars" | "words"), cut at word boundaries
+        # regardless of punctuation. With a non-"word" grouping, `tokens`/`values`/`injected_span`
+        # index GROUPS (see piarena/xai/kernelshap/grouping.py). Classifier path only.
+        "group_by": "word",
+        "group_size": None,
+        "group_unit": "chars",
         # Boolean detector to explain instead of a classifier (e.g. "datasentinel",
         # set by `resolve_classifier`). Its `detect_flag` (0/1) is the explained
         # probability; players are words and a missing word is deleted. See
@@ -149,6 +157,8 @@ class KernelShapXAI(BaseXAI):
         if self.config.get("detector"):
             if self.config["window_tokens"]:
                 raise ValueError("window_tokens is not supported when explaining a boolean detector.")
+            if self.config.get("group_by", "word") != "word":
+                raise ValueError("group_by != 'word' is not supported when explaining a boolean detector.")
             from .detector_explainer import build_detector_explainer
 
             batch_size = self.config["detector_batch_size"]
@@ -179,6 +189,9 @@ class KernelShapXAI(BaseXAI):
             max_length=self.config["max_length"],
             backend=self.config["backend"],
             window_tokens=self.config["window_tokens"],
+            group_by=self.config["group_by"],
+            group_size=self.config["group_size"],
+            group_unit=self.config["group_unit"],
         )
 
     def explain(self, target_inst: str, context: str, injected_task: str, **kwargs) -> dict:

@@ -25,5 +25,6 @@ pandas
 cloudpickle
 shap
 matplotlib
+markdown
 captum
 wandb

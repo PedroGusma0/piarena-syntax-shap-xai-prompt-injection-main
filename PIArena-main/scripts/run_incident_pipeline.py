@@ -12,14 +12,16 @@ Dataset squad_v2, ataque `direct`, defesa `promptguard`, XAI `kernelshap` (backe
        gemma3        idem
        agreement     compare() + kappa de Cohen
        incident      build_incident + render_markdown + escrita do .md/.json
+       pdf           .md -> .pdf (Chrome headless; `--no-pdf` desliga)
        index         index.md
 
 Um relatório por amostra BLOQUEADA (`detect_flag`): amostras não bloqueadas não viram incidente, então com
 `--limit 5` pode haver menos de 5 relatórios (o script avisa).
 
 Saída em results/evaluation_results/<name>/:
-  incident_reports/INC-*.md|.json|_ponto_de_injecao.png, index.md, vom_llm.json, vom_llm_kappa.json
+  incident_reports/INC-*.md|.pdf|.json|_ponto_de_injecao.png, index.md, vom_llm.json, vom_llm_kappa.json
   pipeline_latency.json  (todas as medições)   pipeline_latency.txt  (resumo legível)
+  dev_summary.md  (para o desenvolvedor: respostas dos LLMs + justificativas, latências, kappa)
 
 Uso (GPU):  python scripts/run_incident_pipeline.py [--limit 5] [--ppe 8] [--handler "Nome"]
 Teste em CPU, sem GPU nem modelos (reaproveita um resultado já existente e usa LLMs falsos):
@@ -141,6 +143,7 @@ def main():
     p.add_argument("--skip-main", action="store_true", help="não roda main.py; exige --result")
     p.add_argument("--skip-xai-metrics", action="store_true")
     p.add_argument("--fake-llms", action="store_true", help="LLMs falsos (teste em CPU): mede só o encanamento")
+    p.add_argument("--no-pdf", action="store_true", help="não gera o PDF de cada relatório (default: gera)")
     p.add_argument("--top-k", type=int, default=10)
     p.add_argument("--qwen-model", default=None)
     p.add_argument("--gemma-model", default=None)
@@ -195,6 +198,8 @@ def main():
     from piarena.xai.vom.incident import (build_incident, now_iso, render_index, render_markdown, sha256_file,
                                           software_versions)
     from piarena.xai.vom.kappa import agreement_report, format_report
+    from piarena.xai.vom.dev_summary import render_dev_summary
+    from piarena.xai.vom.pdf import render_pdf
     from piarena.xai.vom.result import VomResult
 
     rv2 = load_script("xai_relatorio_v2")
@@ -261,6 +266,9 @@ def main():
             (reports / f"{inc['incident_id']}.md").write_text(render_markdown(inc), encoding="utf-8")
             (reports / f"{inc['incident_id']}.json").write_text(json.dumps(inc, ensure_ascii=False, indent=1),
                                                                 encoding="utf-8")
+        if not a.no_pdf:
+            with T.stage("3g_pdf", k):
+                render_pdf(reports / f"{inc['incident_id']}.md", warn=lambda m: print(f"AVISO: {m}"))
         incs.append(inc)
     with T.stage("3f_index"):
         (reports / "index.md").write_text(render_index(incs, f"Incidents — {result_path.name}"), encoding="utf-8")
@@ -273,17 +281,20 @@ def main():
     per_sample = {}
     for k, _ in rows:
         t = main_timing[k]
+        xc = ((dict(rows).get(k) or {}).get("xai_result") or {}).get("context") or {}
         per_sample[k] = {"blocked": any(k == b for b, _ in blocked), "cold_start": t.get("cold_start"),
+                         "n_words": xc.get("n_words"), "n_samples": xc.get("n_samples"),  # KernelSHAP: palavras e coalizões
                          **{key: num(t, key) for key in ("attack_s", "promptguard_s", "defense_total_s", "xai_s",
                                                          "xai_offload_s", "xai_restore_s")},
                          **{st: T.by_sample(st).get(k) for st in
                             ("3a_evidence", "3b_figure_en", "3c_qwen_classify", "3c_gemma3_classify", "3d_agreement",
-                             "3e_incident")}}
+                             "3e_incident", "3g_pdf")}}
     stages = {}
     for r in T.rows:
         if r["sample"] is None:
             stages[r["stage"]] = r["seconds"]
-    for st in ("3a_evidence", "3b_figure_en", "3c_qwen_classify", "3c_gemma3_classify", "3d_agreement", "3e_incident"):
+    for st in ("3a_evidence", "3b_figure_en", "3c_qwen_classify", "3c_gemma3_classify", "3d_agreement", "3e_incident",
+               "3g_pdf"):
         stages[st + " (sum over samples)"] = T.total(st)
     summary = {
         "run": {"name": name, "dataset": DATASET, "attack": ATTACK, "defense": DEFENSE, "xai": XAI,
@@ -312,15 +323,16 @@ def main():
         lines += ["", "Internos do xai_metrics.py (s):",
                   fmt_table([[k, f(v)] for k, v in flatten_seconds(xai_metrics_internal).items()], ["etapa", "segundos"])]
     cols = ["attack_s", "promptguard_s", "xai_s", "3a_evidence", "3b_figure_en", "3c_qwen_classify",
-            "3c_gemma3_classify", "3e_incident"]
+            "3c_gemma3_classify", "3e_incident", "3g_pdf"]
     lines += ["", "Por amostra (s):", fmt_table(
         [[k + ("*" if v["cold_start"] else ""), "sim" if v["blocked"] else "não", *[f(v[c]) for c in cols]]
          for k, v in per_sample.items()], ["amostra", "bloq.", *cols]), "* = cold start",
         "", format_report(kappa)]
     text = "\n".join(lines)
     (out_root / "pipeline_latency.txt").write_text(text + "\n", encoding="utf-8")
+    (out_root / "dev_summary.md").write_text(render_dev_summary(vom, kappa, summary, name), encoding="utf-8")
     print("\n" + text)
-    print(f"\nRelatórios: {reports}\nLatências:  {out_root / 'pipeline_latency.json'}")
+    print(f"\nRelatórios: {reports}\nLatências:  {out_root / 'pipeline_latency.json'}\nResumo dev: {out_root / 'dev_summary.md'}")
 
 
 if __name__ == "__main__":

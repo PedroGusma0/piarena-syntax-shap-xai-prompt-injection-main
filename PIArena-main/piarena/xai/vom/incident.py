@@ -194,7 +194,6 @@ def render_markdown(inc):
         f"| Report version | {inc['report_version']} |",
         f"| Software | PIArena {inc['software']['piarena']}, commit {inc['software']['git_commit']} |",
         f"| V/O/M taxonomy | {inc['software']['taxonomy']} (Berini et al., 2026) |",
-        f"| Detected at | {_cell(inc['detection']['detected_at'])} |",
         f"| Detected by | {_cell(inc['detection']['detected_by'])} |", "",
         "## 1. Incident summary", "",
         f"The **{src['defense'] or 'unidentified'}** defense blocked a prompt in sample `{src['sample_id']}` of "

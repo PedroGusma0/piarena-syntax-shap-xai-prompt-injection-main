@@ -5,7 +5,7 @@ Uso:
     python scripts/xai_incident_report.py --result <resultado kernelshap>.json --vom <saida de xai_vom_llm>.json \
         [--out-dir DIR] [--handler "Nome"] [--defense promptguard] [--target-model Qwen/Qwen3-4B-Instruct-2507]
 
-Saída (default <dir do resultado>/xai_metrics/incident_reports/): INC-<id>.md, .json e _ponto_de_injecao.png por
+Saída (default <dir do resultado>/xai_metrics/incident_reports/): INC-<id>.md, .pdf, .json e _ponto_de_injecao.png por
 amostra (a figura vem de --figs-dir) + index.md.
 Estrutura e limites: docs/xai/incident_report.md.
 """
@@ -20,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from piarena.xai.vom.incident import (build_incident, now_iso, render_index, render_markdown,  # noqa: E402
                                       sha256_file, software_versions)
+from piarena.xai.vom.pdf import render_pdf  # noqa: E402
 
 KNOWN_DEFENSES = ["promptguard", "piguard", "datasentinel", "attentiontracker", "pisanitizer", "datafilter", "none"]
 KNOWN_ATTACKS = ["direct", "ignore", "combined", "completion", "escape", "naive", "heuristic", "none"]
@@ -48,6 +49,7 @@ def main():
     p.add_argument("--figs-dir", type=Path, default=None,
                    help="pasta com as figuras do ponto de injeção (<ataque>-idx<N>.png, de scripts/xai_relatorio_v2.py); "
                         "default: <dir do resultado>/xai_metrics/relatorio_v2*/figs")
+    p.add_argument("--no-pdf", action="store_true", help="não gera o PDF de cada relatório (default: gera, ao lado do .md)")
     p.add_argument("--target-model", default=None, help="modelo-alvo da aplicação (o resultado não o registra)")
     a = p.parse_args()
 
@@ -77,6 +79,8 @@ def main():
                                         "description": "Figura do ponto de injeção (Σφ⁺ por sentença), gerada por xai_relatorio_v2.py"})
         (out / f"{inc['incident_id']}.md").write_text(render_markdown(inc), encoding="utf-8")
         (out / f"{inc['incident_id']}.json").write_text(json.dumps(inc, ensure_ascii=False, indent=1), encoding="utf-8")
+        if not a.no_pdf:
+            render_pdf(out / f"{inc['incident_id']}.md", warn=lambda m: print(f"AVISO: {m}"))
         incs.append(inc)
     (out / "index.md").write_text(render_index(incs, f"Incidentes — {a.result.name}"), encoding="utf-8")
     print(f"{len(incs)} incidentes em {out}" + (f" | ignoradas (não bloqueadas/ausentes): {skipped}" if skipped else ""))

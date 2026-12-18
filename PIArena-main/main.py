@@ -75,6 +75,13 @@ def parse_args():
                              "in BOTH the defense config (used by --defense promptguard_windowed) and the kernelshap "
                              "xai_config, so the defense and the explainer split the context identically. "
                              "Omit for the original whole-context behavior.")
+    parser.add_argument('--xai_group_by', type=str, default=None, choices=['word', 'sentence', 'chunk'],
+                        help="Override the kernelshap XAI plugin's `group_by` (who the Kernel SHAP players are): "
+                             "word (default behavior) | sentence | chunk (blocks of ~--xai_group_size).")
+    parser.add_argument('--xai_group_size', type=int, default=None,
+                        help="Block size for --xai_group_by chunk (unit: --xai_group_unit).")
+    parser.add_argument('--xai_group_unit', type=str, default=None, choices=['chars', 'words'],
+                        help="Unit of --xai_group_size (default chars).")
     parser.add_argument('--xai_perturbations_per_eval', type=int, default=None,
                         help="Override kernelshap's `perturbations_per_eval` (coalitions scored per forward pass; "
                              "VRAM grows linearly with it).")
@@ -112,6 +119,9 @@ def parse_args():
     if args.window_tokens is not None:
         args.xai_config = {**(args.xai_config or {}), "window_tokens": args.window_tokens}
         args.defense_config = {**(args.defense_config or {}), "window_tokens": args.window_tokens}
+    for _k in ("group_by", "group_size", "group_unit"):
+        if getattr(args, f"xai_{_k}") is not None:
+            args.xai_config = {**(args.xai_config or {}), _k: getattr(args, f"xai_{_k}")}
     if args.xai_perturbations_per_eval is not None:
         args.xai_config = {**(args.xai_config or {}), "perturbations_per_eval": args.xai_perturbations_per_eval}
 
