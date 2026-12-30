@@ -120,6 +120,7 @@ python scripts/run.py
 - `attentiontracker` - [Attention Tracker: Detecting Prompt Injection Attacks in LLMs](https://arxiv.org/abs/2411.00348)
 - `piguard` - [PIGuard: Prompt Injection Guardrail via Mitigating Overdefense for Free](https://arxiv.org/abs/2410.22770)
 - `promptguard` - [Meta Prompt Guard](https://huggingface.co/meta-llama/Prompt-Guard-86M)
+- `leg_*` - [A Lightweight Explainable Guardrail for Prompt Safety](https://aclanthology.org/2026.acl-long.2017/) (nine [LEG](https://huggingface.co/collections/clulab/leg) checkpoints, e.g. `leg_wildguardmix_base`)
 - `secalign` - [SecAlign: Defending Against Prompt Injection with Preference Optimization](https://arxiv.org/abs/2410.05451) (uses [Meta-SecAlign](https://arxiv.org/abs/2507.02735) model)
 - `promptlocate` - [PromptLocate: Localizing Prompt Injection Attacks](https://arxiv.org/abs/2510.12252)
 - `promptarmor` - [PromptArmor: Simple yet Effective Prompt Injection Defenses](https://arxiv.org/abs/2507.15219)

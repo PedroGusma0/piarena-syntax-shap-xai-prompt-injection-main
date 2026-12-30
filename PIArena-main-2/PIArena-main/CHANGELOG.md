@@ -6,6 +6,7 @@ This project does not currently use tagged releases consistently, so this change
 
 ### Added
 
+- Added the LEG guardrails ([`piarena/defenses/defense_leg.py`](piarena/defenses/defense_leg.py)) as detection defenses: the nine released checkpoints are registered as `leg_aegis_{xs,base,large}`, `leg_wildguardmix_{xs,base,large}` and `leg_toxicchat_{xs,base,large}`, with pinned Hugging Face revisions, chunked scoring of contexts longer than 512 tokens (`long_context: truncate` keeps the released behaviour) and the word-level explanation in the result. Docs: [`docs/defenses/leg.md`](docs/defenses/leg.md); plan: [`plans/defense-leg.md`](plans/defense-leg.md). They are also listed as detection defenses for `strategy_search`.
 - Added root-level guidance in [`AGENTS.md`](AGENTS.md) and [`CLAUDE.md`](CLAUDE.md) requiring implementation plans to be written under `plans/`.
 - Added root docs trees for supported attacks and defenses under [`docs/attacks/`](docs/attacks/) and [`docs/defenses/`](docs/defenses/).
 - Added a compact public docs page at [`docs/extending.md`](docs/extending.md) covering how to add new attacks and defenses.

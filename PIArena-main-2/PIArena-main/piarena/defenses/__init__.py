@@ -12,6 +12,7 @@ from .promptlocate import defense_promptlocate  # noqa: F401
 from .promptarmor import defense_promptarmor  # noqa: F401
 from .datafilter import defense_datafilter  # noqa: F401
 from .piguard import defense_piguard  # noqa: F401
+from . import defense_leg  # noqa: F401
 
 
 # Registry is auto-populated by @register_defense decorators

@@ -24,10 +24,11 @@ PIArena supports several defense styles:
 - [`promptarmor`](/docs/defenses/promptarmor): auxiliary-model detection and cleanup
 - [`datafilter`](/docs/defenses/datafilter): recursive content filtering
 - [`piguard`](/docs/defenses/piguard): fine-tuned prompt injection classifier
+- [`leg_*`](/docs/defenses/leg): explainable unsafe-prompt classifier (nine LEG checkpoints)
 
 ## How To Choose
 
 - Start with `none` when you want a baseline.
-- Try `promptguard`, `datasentinel`, `attentiontracker`, or `piguard` when you want detection behavior.
+- Try `promptguard`, `datasentinel`, `attentiontracker`, `piguard`, or a `leg_*` checkpoint when you want detection behavior.
 - Try `pisanitizer`, `datafilter`, `promptarmor`, or `promptlocate` when you want cleaned context instead of a warning-only block.
 - Use `secalign` when you want to run a specialized aligned model as the defense path itself.

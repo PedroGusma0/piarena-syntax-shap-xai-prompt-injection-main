@@ -55,7 +55,12 @@ DEFAULT_CONFIG = {
 
 # Defense type classifications
 SANITIZATION_DEFENSES = {"pisanitizer", "datafilter", "promptarmor", "promptlocate"}
-DETECTION_DEFENSES = {"datasentinel", "promptguard", "attentiontracker", "piguard"}
+DETECTION_DEFENSES = {
+    "datasentinel", "promptguard", "attentiontracker", "piguard",
+    "leg_aegis_xs", "leg_aegis_base", "leg_aegis_large",
+    "leg_wildguardmix_xs", "leg_wildguardmix_base", "leg_wildguardmix_large",
+    "leg_toxicchat_xs", "leg_toxicchat_base", "leg_toxicchat_large",
+}
 NO_SIGNAL_DEFENSES = {"secalign"}
 NO_DEFENSE = {"none"}
 
