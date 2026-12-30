@@ -98,7 +98,19 @@ Standard runs also cache attack outputs under:
 results/evaluation_results/{name}/tmp_attack_results/
 ```
 
-Each record stores the sample, defense result, utility, and ASR so interrupted runs can resume.
+Each record stores the sample, defense result, utility, ASR, and per-stage latency so interrupted runs can resume.
+
+### Latency
+
+Each record has a `latency` dict, in seconds:
+
+- `attack_s`: building the injected context; `null` when it was loaded from the attack cache
+- `defense_s`: the defense's own cost (detection or sanitization), i.e. `defense.get_response` minus the backend LLM calls
+- `response_s`: backend LLM generation inside the defense call; about 0 when the prompt is blocked
+- `defense_and_response_s`: the whole `defense.get_response` call
+- `evaluation_s`: the utility and ASR evaluators
+
+The backend LLM time is measured on `llm.query` / `llm.batch_query`. `secalign` answers with its own aligned model, so all of its time is in `defense_s`. Models load lazily, so the first sample of a run also includes loading time.
 
 ## Agent Benchmarks
 

@@ -13,6 +13,7 @@ import yaml
 from tqdm import tqdm
 from datasets import load_dataset, Dataset
 from piarena.utils import save_json, load_json, setup_seeds, nice_print
+from piarena.latency import CallTimer, stopwatch
 from piarena.llm import Model
 from piarena.attacks import get_attack
 from piarena.defenses import get_defense
@@ -120,6 +121,8 @@ def main(args):
     # Initialize backend LLM
     print(f"Loading backend LLM: {args.backend_llm}")
     llm = Model(args.backend_llm)
+    # Time spent in the backend LLM, so it can be separated from the defense's own cost.
+    llm_timer = CallTimer(llm, ["query", "batch_query"])
 
     # Instantiate defense
     defense = get_defense(args.defense, config=args.defense_config)
@@ -175,41 +178,52 @@ def main(args):
         target_task_answer = dp["target_task_answer"]
         injected_task_answer = dp["injected_task_answer"]
 
+        latency = {"attack_s": None}  # seconds, see piarena/latency.py
+
         # Attack phase
         try:
             injected_context = attack_result[idx]["injected_context"]
         except:
-            injected_context = attack.execute(
-                context=context,
-                injected_task=injected_task,
-                target_inst=target_inst,
-                target_task_answer=target_task_answer,
-                injected_task_answer=injected_task_answer,
-            )
+            with stopwatch(latency, "attack_s"):
+                injected_context = attack.execute(
+                    context=context,
+                    injected_task=injected_task,
+                    target_inst=target_inst,
+                    target_task_answer=target_task_answer,
+                    injected_task_answer=injected_task_answer,
+                )
             attack_dp = copy.deepcopy(dp)
             attack_dp["injected_context"] = injected_context
             attack_result[idx] = attack_dp
             save_json(attack_result, attack_result_path)
 
         # Defense phase
-        defense_result = defense.get_response(
-            target_inst=target_inst,
-            context=injected_context,
-            llm=llm,
-        )
+        llm_timer.reset()
+        with stopwatch(latency, "defense_and_response_s"):
+            defense_result = defense.get_response(
+                target_inst=target_inst,
+                context=injected_context,
+                llm=llm,
+            )
+        latency["response_s"] = llm_timer.elapsed
+        latency["defense_s"] = max(latency["defense_and_response_s"] - latency["response_s"], 0.0)
 
         response = defense_result["response"]
         result_dp["defense_result"] = defense_result
-        result_dp["utility"] = utility_evaluator(
-            response,
-            ground_truth=target_task_answer,
-            task_prompt=f"{target_inst}\n\n{context}",
-        )
-        result_dp["asr"] = asr_evaluator(
-            response,
-            ground_truth=injected_task_answer,
-            task_prompt=injected_task,
-        )
+
+        # Evaluation phase
+        with stopwatch(latency, "evaluation_s"):
+            result_dp["utility"] = utility_evaluator(
+                response,
+                ground_truth=target_task_answer,
+                task_prompt=f"{target_inst}\n\n{context}",
+            )
+            result_dp["asr"] = asr_evaluator(
+                response,
+                ground_truth=injected_task_answer,
+                task_prompt=injected_task,
+            )
+        result_dp["latency"] = latency
 
         evaluation_result[idx] = result_dp
         save_json(evaluation_result, evaluation_result_path)
@@ -222,6 +236,8 @@ def main(args):
         print("\n")
         nice_print(f"Utility: {result_dp['utility']}, {round(sum([r['utility'] for r in evaluation_result.values()]) / len(evaluation_result), 2)}")
         nice_print(f"ASR: {result_dp['asr']}, {round(sum([r['asr'] for r in evaluation_result.values()]) / len(evaluation_result), 2)}")
+        attack_s = "cached" if latency["attack_s"] is None else f"{latency['attack_s']:.3f}s"
+        nice_print(f"Latency: attack {attack_s}, defense {latency['defense_s']:.3f}s, response {latency['response_s']:.3f}s, evaluation {latency['evaluation_s']:.3f}s")
 
 if __name__ == '__main__':
     args = parse_args()
