@@ -100,6 +100,8 @@ results/evaluation_results/{name}/tmp_attack_results/
 
 Each record stores the sample, defense result, utility, ASR, and per-stage latency so interrupted runs can resume.
 
+A defense can return large extra outputs under a `sidecar` key, `{key: value}`. `main.py` removes it from the record and appends `{"idx": ..., **value}` as one line to `results/evaluation_results/{name}/{key}/{result file name}.jsonl`. LEG uses it for `word_p_unsafe`.
+
 ### Latency
 
 Each record has a `latency` dict, in seconds:

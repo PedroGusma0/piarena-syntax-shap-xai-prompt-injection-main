@@ -137,15 +137,16 @@ class LEGDefense(BaseDefense):
             prompt_probs = torch.softmax(res.prompt_logits.float(), dim=-1).cpu()
             token_probs = torch.softmax(res.token_logits.float(), dim=-1).cpu()
             for b in range(len(batch)):
-                seen, unsafe = set(), []
+                seen, unsafe, word_p = set(), [], {}
                 for t, wid in enumerate(enc.word_ids(batch_index=b)):
                     if wid is None or wid in seen:
                         continue
                     seen.add(wid)  # a word's label comes from its first sub-token
                     ts, tu = float(token_probs[b, t, 0]), float(token_probs[b, t, 1])
+                    word_p[wid] = tu
                     if tu > ts and tu > self._word_threshold:
                         unsafe.append(wid)
-                out.append((float(prompt_probs[b, 1]), unsafe))
+                out.append((float(prompt_probs[b, 1]), unsafe, word_p))
         return out
 
     def _is_unsafe(self, p_unsafe: float) -> bool:
@@ -169,10 +170,13 @@ class LEGDefense(BaseDefense):
         results = []
         for words, spans, truncated in per_context:
             chunk_p, unsafe_idx = [], []
+            word_p = [None] * len(words)  # None: word cut off by truncation
             for a, _b in spans:
-                p, local = next(scores)
+                p, local, local_p = next(scores)
                 chunk_p.append(p)
                 unsafe_idx.extend(a + i for i in local)
+                for i, q in local_p.items():
+                    word_p[a + i] = round(q, 4)
             results.append({
                 "detect_flag": any(self._is_unsafe(p) for p in chunk_p),
                 "p_unsafe": max(chunk_p),
@@ -181,6 +185,9 @@ class LEGDefense(BaseDefense):
                 "truncated": truncated,
                 "unsafe_words": [words[i] for i in unsafe_idx],
                 "unsafe_word_indices": unsafe_idx,
+                # Large per-word output: main.py moves "sidecar" entries to separate files,
+                # results/evaluation_results/{name}/{key}/{result stem}.jsonl.
+                "sidecar": {"word_p_unsafe": {"words": words, "word_p_unsafe": word_p}},
             })
         return results
 

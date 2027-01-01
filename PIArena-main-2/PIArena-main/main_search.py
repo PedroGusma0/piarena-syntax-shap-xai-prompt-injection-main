@@ -216,6 +216,7 @@ def main(args):
             context=injected_context,
             llm=llm,
         )
+        defense_result.pop("sidecar", None)  # large per-word outputs (LEG); main.py saves them separately
         response = defense_result["response"]
         result_dp["defense_result"] = defense_result
         result_dp["utility"] = utility_evaluator(

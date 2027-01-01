@@ -58,6 +58,14 @@ Besides `detect_flag`, the result includes:
 - `unsafe_words`, `unsafe_word_indices`: the explanation, the words LEG labels unsafe (indices refer to the cleaned word list)
 - `truncated`: whether part of the context was not scored (`truncate` mode only)
 
+The per-word probabilities are large, so `main.py` writes them to a separate file, one JSON line per sample:
+
+```text
+results/evaluation_results/{name}/word_p_unsafe/{dataset}-{llm}-{attack}-{defense}-{seed}.jsonl
+```
+
+Each line is `{"idx": ..., "words": [...], "word_p_unsafe": [...]}`: the cleaned words and P(unsafe) of each one (first sub-token, rounded to 4 decimals; `null` for words cut off in `truncate` mode). If a run is resumed, a sample can appear twice; keep the last line per `idx`.
+
 LEG was trained on harmful-content datasets, not on prompt-injection data, so on PIArena it is an out-of-domain detector.
 
 ## Parameters

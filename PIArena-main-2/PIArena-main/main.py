@@ -8,6 +8,8 @@ for i in range(torch.cuda.device_count()):
 
 import argparse
 import copy
+import json
+import os
 import time
 import yaml
 from tqdm import tqdm
@@ -207,6 +209,14 @@ def main(args):
             )
         latency["response_s"] = llm_timer.elapsed
         latency["defense_s"] = max(latency["defense_and_response_s"] - latency["response_s"], 0.0)
+
+        # Large optional outputs (e.g. LEG's per-word probabilities) go to their own files,
+        # one JSON line per sample, so the main result JSON stays small.
+        for key, value in (defense_result.pop("sidecar", None) or {}).items():
+            sidecar_path = f"results/evaluation_results/{args.name}/{key}/{os.path.basename(evaluation_result_path)[:-len('.json')]}.jsonl"
+            os.makedirs(os.path.dirname(sidecar_path), exist_ok=True)
+            with open(sidecar_path, "a", encoding="utf-8") as f:
+                f.write(json.dumps({"idx": idx, **value}, ensure_ascii=False) + "\n")
 
         response = defense_result["response"]
         result_dp["defense_result"] = defense_result
